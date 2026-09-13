@@ -1,0 +1,103 @@
+# flokr
+
+Ultra-minimal command center for a handful of coding agents. If [hamr](https://github.com/codehamr/codehamr)
+is the harness, flokr is the orchestration layer: spaces, project tabs, agent panes, and a sidebar that tells
+you who is working, blocked, idle or done. It is what [herdr](https://herdr.dev) does, without the parts you
+don't need at 4–5 agents.
+
+flokr is one small Rust binary (~700 KB) on top of **tmux**. tmux already does sessions that survive
+disconnects, splits, scrollback, mouse, and copy mode, so flokr doesn't. No daemon, no socket API,
+no plugins, no telemetry, no accounts.
+
+```
+space  = tmux session      (sidebar, top section)
+tab    = tmux window       (powerline tabs across the top bar)
+agent  = tmux pane         (sidebar, bottom section, with live status)
+```
+
+The sidebar follows herdr's layout: a `spaces` section over an `agents` section,
+split by a rule. Space rows read `icon workspace` / `branch`; agent rows read
+`icon workspace · tab` / `agent`. The dot is the status — filled for working,
+blocked and done, hollow for idle — and `grouped` in the agents header toggles
+to `priority`, which floats blocked agents to the top. `«` collapses the sidebar
+to a strip of dots; `»` brings it back.
+
+The top bar is two rows: the flokr bento mark on the left, then one powerline
+tab per project with clickable `+` and `−` boxes, and beneath it the focused
+agent and a count of the space's tabs.
+
+## Install
+
+```sh
+cargo install --path .      # needs tmux ≥ 3.2 on PATH
+flokr                       # opens the TUI, creates ~/.config/flokr/{config.toml,tmux.conf}
+```
+
+## Use
+
+```
+flokr [space]                        open / attach
+flokr space new <name> [path]        new space
+flokr tab new [path]                 new project tab in the current space
+flokr agent new [name] [-a type] [-c path] [--tab]
+flokr agent ls                       name  kind  status  space  tab  pane
+flokr agent wait <name>              block until the agent is not working (for chaining agents)
+flokr agent send <name> <text…>      type into an agent and press enter
+flokr agent read <name> [-n lines]   what's on its screen
+flokr agent kill <name>
+```
+
+Inside the TUI, prefix is `ctrl+b`:
+
+| key | does |
+|---|---|
+| `n` / `N` | new agent (`name [type]`) in a split / in a new tab |
+| `t` / `c` | new tab (asks for a path / uses the space's path) |
+| `S` | new space (`name [path]`) |
+| `v` / `-` | split a plain shell |
+| `h j k l` `1-9` `Tab` | move between panes / tabs |
+| `Space` | jump to the sidebar (`j/k` `enter` `n` `t` `s` `x` `?` `q` there) |
+| `x` / `X` | kill pane / tab |
+| `q` | detach; everything keeps running. `flokr` reattaches |
+
+In the sidebar: `j/k` move, `enter` jumps, `n`/`N` start an agent, `t` adds a
+tab, `s` adds a space, `o` toggles the agent sort, `x` kills, `<` collapses,
+`?` lists keys. Clicking works too — rows, the `new` and `menu` labels, the
+`grouped` toggle, the `«`, and the tab bar's `+` and `−`.
+
+## Agents
+
+Agent types are shell commands plus optional env in `~/.config/flokr/config.toml`:
+
+```toml
+[agents.claude]              # Claude Code on your Anthropic login
+cmd = "claude"
+
+[agents.deepseek]            # Claude Code UI, DeepSeek backend, $DEEPSEEK_API_KEY
+cmd = "claude"
+[agents.deepseek.env]
+ANTHROPIC_BASE_URL = "https://api.deepseek.com/anthropic"
+ANTHROPIC_AUTH_TOKEN = "$DEEPSEEK_API_KEY"
+ANTHROPIC_MODEL = "deepseek-flash[1m]"
+
+[agents.hamr]
+cmd = "codehamr"
+```
+
+Status comes from what is on screen, like herdr's screen manifests: a spinner line
+(`✶ Baking… (1m 24s`) or "esc to interrupt" means **working**; a permission or confirm dialog means
+**blocked**; an agent that finished while you were looking at another tab is **done** until you view it;
+otherwise **idle**. Unknown programs are "working" while their screen keeps changing.
+
+## Files
+
+```
+~/.config/flokr/config.toml   sidebar width, default agent, agent types, colors, spaces
+~/.config/flokr/tmux.conf     generated once, then yours. `flokr config reset` regenerates it.
+tmux -L flokr                 the server flokr uses; plain tmux commands against it work as usual
+```
+
+Colors live in a `[theme]` table of hex strings and feed both the sidebar and the
+generated tmux config, so changing `accent` restyles the bento mark and the pane
+borders together. Space names may contain dots; tmux rewrites them in its own
+session names, so flokr keeps the name you typed as a display label.
