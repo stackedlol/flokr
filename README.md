@@ -22,9 +22,10 @@ blocked and done, hollow for idle — and `grouped` in the agents header toggles
 to `priority`, which floats blocked agents to the top. `«` collapses the sidebar
 to a strip of dots; `»` brings it back.
 
-The top bar is two rows: the flokr bento mark on the left, then one powerline
-tab per project with clickable `+` and `−` boxes, and beneath it the focused
-agent and a count of the space's tabs.
+The top bar is two rows: the flokr mark on the left, then one powerline tab per
+project with clickable `+` and `−` boxes, and beneath it the focused agent and a
+count of the space's tabs. The mark is a block-grid F in hamr's idiom, swept by
+the same diagonal pink → lilac → mint gradient.
 
 ## Install
 
@@ -65,6 +66,11 @@ tab, `s` adds a space, `o` toggles the agent sort, `x` kills, `<` collapses,
 `?` lists keys. Clicking works too — rows, the `new` and `menu` labels, the
 `grouped` toggle, the `«`, and the tab bar's `+` and `−`.
 
+Creating never asks a question. `n` starts an agent of the default type named
+after its directory, `s` opens a space on the directory you are in, `t` adds a
+tab. The capital key is the one that prompts for a name: `a`/`A` for an agent,
+`S` for a space, `T` for a tab elsewhere. Only destructive keys confirm.
+
 ## Agents
 
 Agent types are shell commands plus optional env in `~/.config/flokr/config.toml`:
@@ -98,6 +104,8 @@ tmux -L flokr                 the server flokr uses; plain tmux commands against
 ```
 
 Colors live in a `[theme]` table of hex strings and feed both the sidebar and the
-generated tmux config, so changing `accent` restyles the bento mark and the pane
-borders together. Space names may contain dots; tmux rewrites them in its own
+generated tmux config, so changing `accent` restyles the active tab and the
+selected row together, and `logo` restyles the mark's gradient. The defaults are
+the `pastel` theme from the life-os pi vault, and panes are left transparent so a
+terminal backdrop shows through. Space names may contain dots; tmux rewrites them in its own
 session names, so flokr keeps the name you typed as a display label.

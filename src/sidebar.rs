@@ -56,9 +56,8 @@ impl Sort {
 }
 
 struct Palette {
-    ink: Color,
-    cream: Color,
-    bright: Color,
+    text: Color,
+    accent: Color,
     dim: Color,
     line: Color,
     sel: Color,
@@ -72,9 +71,8 @@ impl Palette {
     fn new(t: &config::Theme) -> Palette {
         let c = |h: &str| { let (r, g, b) = config::rgb(h); Color::Rgb(r, g, b) };
         Palette {
-            ink: c(&t.ink),
-            cream: c(&t.cream),
-            bright: c(&t.bright),
+            text: c(&t.text),
+            accent: c(&t.accent),
             dim: c(&t.dim),
             line: c(&t.line),
             sel: c(&t.sel),
@@ -312,9 +310,35 @@ impl App {
         self.refresh();
     }
 
+    /// Start an agent right away: default type, name derived from the directory.
     fn new_agent(&mut self, tab: bool) {
+        let target = self.target_pane();
+        match cli::agent_new(&self.cfg, None, None, target.as_deref(), None, tab) {
+            Ok(id) => {
+                let _ = tmux::run(&["select-pane", "-t", &id]);
+                self.say("agent started");
+            }
+            Err(e) => self.say(format!("error: {e}")),
+        }
+        self.refresh();
+    }
+
+    fn ask_agent(&mut self, tab: bool) {
         let label = if tab { "agent in new tab: name [type]" } else { "agent: name [type]" };
         self.prompt = Some((Prompt::Agent { tab }, label.into(), String::new()));
+    }
+
+    /// Open a space on the selected agent's directory, or this pane's.
+    fn new_space(&mut self) {
+        let from = self.target_pane().unwrap_or_else(|| self.me.clone());
+        match cli::space_here(&self.cfg, Some(&from)) {
+            Ok(name) => {
+                let _ = tmux::run(&["switch-client", "-t", &format!("{name}:")]);
+                self.say(format!("space {name}"));
+            }
+            Err(e) => self.say(format!("error: {e}")),
+        }
+        self.refresh();
     }
 
     fn toggle_sort(&mut self) {
@@ -356,7 +380,10 @@ impl App {
             KeyCode::Char('o') => self.toggle_sort(),
             KeyCode::Char('n') => self.new_agent(false),
             KeyCode::Char('N') => self.new_agent(true),
-            KeyCode::Char('s') => self.prompt = Some((Prompt::Space, "space: name [path]".into(), String::new())),
+            KeyCode::Char('a') => self.ask_agent(false),
+            KeyCode::Char('A') => self.ask_agent(true),
+            KeyCode::Char('s') => self.new_space(),
+            KeyCode::Char('S') => self.prompt = Some((Prompt::Space, "space: name [path]".into(), String::new())),
             KeyCode::Char('t') => {
                 let t = self.target_pane();
                 match cli::tab_new(&self.cfg, t.as_deref(), None) {
@@ -466,17 +493,17 @@ impl App {
                 let on = i == self.sel;
                 let row = if on { Style::default().bg(p.sel) } else { Style::default() };
                 let title = Style::default()
-                    .fg(if on { p.ink } else if s.here { p.bright } else { p.cream })
+                    .fg(if on { p.accent } else if s.here { p.text } else { p.text })
                     .add_modifier(bold);
                 out.push(pad(Line::from(vec![
                     Span::raw(" "),
-                    Span::styled(Palette::glyph(s.agg), Style::default().fg(if on { p.ink } else { p.of(s.agg) })),
+                    Span::styled(Palette::glyph(s.agg), Style::default().fg(p.of(s.agg))),
                     Span::raw(" "),
                     Span::styled(fit(&s.label, w.saturating_sub(4)), title),
                 ]), row));
                 out.push(pad(Line::from(vec![
                     Span::raw("   "),
-                    Span::styled(fit(&s.branch, w.saturating_sub(4)), Style::default().fg(if on { p.ink } else { p.dim })),
+                    Span::styled(fit(&s.branch, w.saturating_sub(4)), Style::default().fg(p.dim)),
                 ]), row));
             }
             while (out.len() as u16) + 1 < spaces_h { out.push(Line::raw("")); }
@@ -493,15 +520,15 @@ impl App {
                 let on = a_sel == Some(i);
                 let row = if on { Style::default().bg(p.sel) } else { Style::default() };
                 let here = a.pane.window_id == self.my_window;
-                let sub = Style::default().fg(if on { p.ink } else { p.dim });
+                let sub = Style::default().fg(p.dim);
                 let space = Style::default()
-                    .fg(if on { p.ink } else if here { p.bright } else { p.cream })
+                    .fg(if on { p.accent } else if here { p.text } else { p.text })
                     .add_modifier(bold);
                 // `icon workspace · tab`, truncated as one string so the tail elides
                 let text = fit(&format!("{} · {}", a.space, a.tab), w.saturating_sub(4));
                 let mut spans = vec![
                     Span::raw(" "),
-                    Span::styled(Palette::glyph(Some(a.status)), Style::default().fg(if on { p.ink } else { p.of(Some(a.status)) })),
+                    Span::styled(Palette::glyph(Some(a.status)), Style::default().fg(p.of(Some(a.status)))),
                     Span::raw(" "),
                 ];
                 match text.split_once(" · ") {
@@ -524,9 +551,9 @@ impl App {
         // ── bottom line: prompt / message / hint, with « ─────────────
         let bottom: Line = if let Some((_, label, buf)) = &self.prompt {
             Line::from(vec![
-                Span::styled(format!(" {label} "), Style::default().fg(p.bright).add_modifier(bold)),
-                Span::styled(buf.clone(), Style::default().fg(p.cream)),
-                Span::styled("▏", Style::default().fg(p.idle)),
+                Span::styled(format!(" {label} "), Style::default().fg(p.accent).add_modifier(bold)),
+                Span::styled(buf.clone(), Style::default().fg(p.text)),
+                Span::styled("▏", Style::default().fg(p.accent)),
             ])
         } else {
             let text = match &self.msg {
@@ -566,9 +593,10 @@ impl App {
     }
 }
 
-const HELP: [&str; 21] = [
+const HELP: [&str; 23] = [
     " keys", "", " j/k   move", " enter go", " tab   main pane", " n     new agent",
-    " N     agent in new tab", " t     new tab", " s     new space", " o     sort agents",
+    " N     agent in new tab", " a/A   agent, named", " t     new tab", " s     new space",
+    " S     space, named", " o     sort agents",
     " x     kill", " <     collapse", " q     detach", "",
     " prefix ctrl+b then", " n/N/t/S same as above", " v/-   split shell",
     " x/X   kill pane/tab", " h/j/k/l panes", " 1-9   tabs", " Space sidebar",

@@ -15,40 +15,72 @@ pub struct Config {
 }
 
 /// Colors, as `#rrggbb`. Shared by the sidebar TUI and the generated tmux.conf.
+/// Defaults are the `pastel` theme from the life-os pi vault.
 #[derive(Deserialize, Debug, Clone)]
 #[serde(default)]
 pub struct Theme {
-    pub ink: String,     // near-black, text on light blocks
-    pub cream: String,   // primary text
-    pub bright: String,  // emphasized text
-    pub dim: String,     // secondary text
-    pub line: String,    // rules and borders
-    pub sel: String,     // selection block
-    pub tab: String,     // inactive tab block
-    pub accent: String,  // logo bento
+    pub ink: String,      // near-black, text on light blocks
+    pub text: String,     // primary text
+    pub accent: String,   // pink: active tab, selected row
+    pub dim: String,      // slate: secondary text
+    pub line: String,     // ash: rules
+    pub sel: String,      // selected row background
+    pub tab: String,      // inactive tab block
+    pub border: String,   // pane border
+    pub border_active: String,
     pub working: String,
     pub blocked: String,
     pub done: String,
     pub idle: String,
+    /// Diagonal gradient stops for the mark, top-left to bottom-right.
+    pub logo: Vec<String>,
 }
 
 impl Default for Theme {
     fn default() -> Self {
         Theme {
-            ink: "#23261f".into(),
-            cream: "#d6d1bc".into(),
-            bright: "#ece7d3".into(),
-            dim: "#8d8975".into(),
-            line: "#5a5b4e".into(),
-            sel: "#9a9082".into(),
-            tab: "#2f322c".into(),
-            accent: "#c96442".into(),
-            working: "#d9a441".into(),
-            blocked: "#c96442".into(),
-            done: "#7fa38a".into(),
-            idle: "#c2b280".into(),
+            ink: "#2a2730".into(),
+            text: "#f4f2f5".into(),
+            accent: "#f2a8c4".into(),
+            dim: "#8d8b96".into(),
+            line: "#5f5d66".into(),
+            sel: "#332f3b".into(),
+            tab: "#2a2730".into(),
+            border: "#3a3742".into(),
+            border_active: "#a6d8b0".into(),
+            working: "#e8c9a0".into(),
+            blocked: "#e58b8b".into(),
+            done: "#a6d8b0".into(),
+            idle: "#c5b6e3".into(),
+            logo: vec!["#f2a8c4".into(), "#c5b6e3".into(), "#a6d8b0".into()],
         }
     }
+}
+
+/// The brand mark: a block-grid F in hamr's idiom, two-cell strokes on a
+/// four-row pixel grid folded into two text rows with half blocks.
+pub const MARK: [&str; 2] = ["\u{2588}\u{2588}\u{2580}\u{2580}\u{2580}\u{2580}", "\u{2588}\u{2588}\u{2580}\u{2580}  "];
+
+/// Colour of cell (x, y) of `MARK` under the diagonal multi-stop gradient.
+pub fn logo_color(t: &Theme, x: usize, y: usize) -> String {
+    let stops: Vec<(u8, u8, u8)> = t.logo.iter().map(|s| rgb(s)).collect();
+    if stops.is_empty() {
+        return t.accent.clone();
+    }
+    let w = MARK[0].chars().count().max(1) as f32;
+    let d = (x as f32 / (w - 1.0).max(1.0) + y as f32) / 2.0;
+    let d = d.clamp(0.0, 1.0);
+    if stops.len() == 1 {
+        let (r, g, b) = stops[0];
+        return format!("#{r:02x}{g:02x}{b:02x}");
+    }
+    let span = (stops.len() - 1) as f32;
+    let i = ((d * span).floor() as usize).min(stops.len() - 2);
+    let f = d * span - i as f32;
+    let (r0, g0, b0) = stops[i];
+    let (r1, g1, b1) = stops[i + 1];
+    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * f).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", mix(r0, r1), mix(g0, g1), mix(b0, b1))
 }
 
 /// `#rrggbb` -> (r, g, b). Falls back to mid-grey on anything unparseable.
@@ -102,11 +134,10 @@ CLAUDE_CODE_SUBAGENT_MODEL = "deepseek-flash"
 [agents.hamr]
 cmd = "codehamr"
 
-# Colors (hex). Delete any line to fall back to the default.
+# Colors (hex), defaulting to the `pastel` theme from the life-os pi vault.
 # [theme]
-# accent = "#c96442"   # the F bento
-# sel    = "#9a9082"   # selected row block
-# cream  = "#d6d1bc"
+# accent = "#f2a8c4"                              # active tab, selected row
+# logo   = ["#f2a8c4", "#c5b6e3", "#a6d8b0"]      # gradient across the F mark
 
 # Spaces created on first `flokr`. Add more any time with `flokr space new`.
 # [[spaces]]

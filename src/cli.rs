@@ -10,7 +10,7 @@ pub const HELP: &str = "\
 flokr — ultra-minimal agent command center on tmux
 
   flokr [space]                      open (creates spaces from config on first run)
-  flokr space new <name> [path]      new space (a tmux session)
+  flokr space new [name] [path]      new space (no name: this directory)
   flokr space ls | rm <name>
   flokr tab new [path]               new project tab in the current space
   flokr agent new [name] [-a type] [-c path] [--tab]
@@ -24,6 +24,7 @@ flokr — ultra-minimal agent command center on tmux
   flokr config [reset]               show paths (reset rewrites tmux.conf)
 
   agent types come from ~/.config/flokr/config.toml (claude, deepseek, hamr, …)
+  creating never prompts; the capital key is the one that asks for a name
   in the TUI: prefix ctrl+b, then  n agent · N agent in tab · t tab · S space · q detach · ? keys
 ";
 
@@ -65,9 +66,11 @@ pub fn run(argv: Vec<String>) -> Result<(), String> {
             let cfg = ensure_setup()?;
             match sub {
                 "new" => {
-                    let name = rest.first().ok_or("space new <name> [path]")?;
-                    let path = rest.get(1).cloned();
-                    let s = space_new(&cfg, name, path.as_deref())?;
+                    let words: Vec<String> = rest.iter().flat_map(|s| s.split_whitespace().map(String::from)).collect();
+                    let s = match words.first() {
+                        Some(name) => space_new(&cfg, name, words.get(1).map(String::as_str))?,
+                        None => space_here(&cfg, a.opts.get("-t").map(String::as_str))?,
+                    };
                     println!("{s}");
                     Ok(())
                 }
@@ -205,23 +208,43 @@ fn exe() -> String {
         .unwrap_or_else(|_| "flokr".into())
 }
 
+/// The mark, as tmux format spans: one coloured cell at a time so the diagonal
+/// gradient runs across it the way hamr's block mark does.
+fn logo_row(t: &config::Theme, y: usize) -> String {
+    config::MARK[y]
+        .chars()
+        .enumerate()
+        .map(|(x, c)| {
+            if c == ' ' {
+                " ".to_string()
+            } else {
+                format!("#[fg={}]#[bg=default]{c}", config::logo_color(t, x, y))
+            }
+        })
+        .collect()
+}
+
 fn write_tmux_conf(cfg: &Config) -> Result<(), String> {
     let w = cfg.sidebar_width as usize;
     let t = &cfg.theme;
-    // Row 0 puts the bento (5 cols) beside the wordmark (6); row 1 is bento only.
+    let mark_w = config::MARK[0].chars().count();
     let text = format!("# flokr-exe: {}\n{}", exe(), include_str!("flokr.tmux.conf"))
         .replace("{{EXE}}", &exe())
         .replace("{{CONF}}", &tmux::conf_path().to_string_lossy())
-        .replace("{{PAD0}}", &" ".repeat(w.saturating_sub(11)))
-        .replace("{{PAD1}}", &" ".repeat(w.saturating_sub(5)))
+        .replace("{{LOGO0}}", &logo_row(t, 0))
+        .replace("{{LOGO1}}", &logo_row(t, 1))
+        // row 0 is the mark plus " flokr"; row 1 is the mark alone
+        .replace("{{PAD0}}", &" ".repeat(w.saturating_sub(mark_w + 6)))
+        .replace("{{PAD1}}", &" ".repeat(w.saturating_sub(mark_w)))
         .replace("{{W}}", &w.to_string())
         .replace("{{INK}}", &t.ink)
-        .replace("{{CREAM}}", &t.cream)
-        .replace("{{BRIGHT}}", &t.bright)
+        .replace("{{TEXT}}", &t.text)
         .replace("{{DIM}}", &t.dim)
         .replace("{{LINE}}", &t.line)
         .replace("{{SEL}}", &t.sel)
         .replace("{{TAB}}", &t.tab)
+        .replace("{{BORDER_ACTIVE}}", &t.border_active)
+        .replace("{{BORDER}}", &t.border)
         .replace("{{ACCENT}}", &t.accent);
     std::fs::write(tmux::conf_path(), text).map_err(|e| e.to_string())
 }
@@ -297,6 +320,17 @@ pub fn resolve_space(name: &str) -> Option<tmux::Session> {
 
 fn tmux_name(name: &str) -> String {
     name.trim().replace([':', '.'], "_")
+}
+
+/// Open a space on the directory of `target` (default: the current pane),
+/// named after it. Switches to the existing one if that directory is already open.
+pub fn space_here(cfg: &Config, target: Option<&str>) -> Result<String, String> {
+    let p = resolve_any(target)?;
+    let path = abs_path(&p.path)?;
+    if let Some(s) = tmux::sessions().into_iter().find(|s| s.path == path) {
+        return Ok(s.name);
+    }
+    space_new(cfg, &basename(&path), Some(&path))
 }
 
 pub fn space_new(cfg: &Config, label: &str, path: Option<&str>) -> Result<String, String> {
@@ -376,7 +410,17 @@ pub fn agent_new(
         Some(x) => abs_path(x)?,
         None => p.path.clone(),
     };
-    let name = name.map(str::trim).filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(|| basename(&path));
+    let taken: Vec<String> = tmux::panes().into_iter().filter(|p| !p.name.is_empty()).map(|p| p.name).collect();
+    let name = match name.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(n) => n.to_string(),
+        None => {
+            let base = basename(&path);
+            (1..)
+                .map(|i| if i == 1 { base.clone() } else { format!("{base}{i}") })
+                .find(|c| !taken.contains(c))
+                .unwrap_or(base)
+        }
+    };
 
     let mut args: Vec<String> = vec![];
     if tab {
