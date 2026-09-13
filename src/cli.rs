@@ -208,14 +208,14 @@ fn exe() -> String {
         .unwrap_or_else(|_| "flokr".into())
 }
 
-/// The mark, as tmux format spans: one coloured cell at a time so the diagonal
-/// gradient runs across it the way hamr's block mark does.
+/// One lockup row as tmux format spans: a colour per cell, so the diagonal
+/// gradient runs across the whole piece the way hamr's lockup does.
 fn logo_row(t: &config::Theme, y: usize) -> String {
-    config::MARK[y]
+    config::lockup(y)
         .chars()
         .enumerate()
         .map(|(x, c)| {
-            if c == ' ' {
+            if c == ' ' || c == '\u{2800}' {
                 " ".to_string()
             } else {
                 format!("#[fg={}]#[bg=default]{c}", config::logo_color(t, x, y))
@@ -225,18 +225,16 @@ fn logo_row(t: &config::Theme, y: usize) -> String {
 }
 
 fn write_tmux_conf(cfg: &Config) -> Result<(), String> {
-    let w = cfg.sidebar_width as usize;
     let t = &cfg.theme;
-    let mark_w = config::MARK[0].chars().count();
+    // The tab strip starts past whichever is wider, the sidebar or the lockup.
+    let left = (cfg.sidebar_width as usize).max(config::lockup_width());
     let text = format!("# flokr-exe: {}\n{}", exe(), include_str!("flokr.tmux.conf"))
         .replace("{{EXE}}", &exe())
         .replace("{{CONF}}", &tmux::conf_path().to_string_lossy())
         .replace("{{LOGO0}}", &logo_row(t, 0))
         .replace("{{LOGO1}}", &logo_row(t, 1))
-        // row 0 is the mark plus " flokr"; row 1 is the mark alone
-        .replace("{{PAD0}}", &" ".repeat(w.saturating_sub(mark_w + 6)))
-        .replace("{{PAD1}}", &" ".repeat(w.saturating_sub(mark_w)))
-        .replace("{{W}}", &w.to_string())
+        .replace("{{LOGO2}}", &logo_row(t, 2))
+        .replace("{{PAD}}", &" ".repeat(left - config::lockup_width() + 1))
         .replace("{{INK}}", &t.ink)
         .replace("{{TEXT}}", &t.text)
         .replace("{{DIM}}", &t.dim)

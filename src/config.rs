@@ -58,18 +58,38 @@ impl Default for Theme {
 }
 
 /// The brand mark: a block-grid F in hamr's idiom, two-cell strokes on a
-/// four-row pixel grid folded into two text rows with half blocks.
-pub const MARK: [&str; 2] = ["\u{2588}\u{2588}\u{2580}\u{2580}\u{2580}\u{2580}", "\u{2588}\u{2588}\u{2580}\u{2580}  "];
+/// six-row pixel grid folded into three text rows with half blocks.
+pub const MARK: [&str; 3] = ["\u{2588}\u{2588}\u{2580}\u{2580}\u{2580}\u{2580}", "\u{2588}\u{2588}\u{2580}\u{2580}  ", "\u{2588}\u{2588}    "];
 
-/// Colour of cell (x, y) of `MARK` under the diagonal multi-stop gradient.
+/// `flokr` set in Snell Roundhand Black and resolved onto braille cells, the
+/// same treatment (and the same face) as the `hamr` wordmark in the pi vault's
+/// header extension. Each cell carries its own 2x4 grid of dots, so this holds
+/// 48x12 dots in 24x3 character cells. Regenerate with the recipe in
+/// .pi/bin/dotword.py, resolving to braille rather than one mark per cell.
+pub const WORDMARK: [&str; 3] = ["\u{2800}\u{28a0}\u{2876}\u{280b}\u{283f}\u{28a0}\u{28fe}\u{280b}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2880}\u{28fc}\u{280f}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}", "\u{28f0}\u{287f}\u{2813}\u{2802}\u{28a0}\u{287f}\u{2883}\u{2800}\u{28a0}\u{2876}\u{2892}\u{28e6}\u{28c0}\u{2800}\u{2880}\u{28fe}\u{28df}\u{28f6}\u{2806}\u{2800}\u{2880}\u{28f6}\u{28b6}\u{28f6}", "\u{285f}\u{2801}\u{2800}\u{2800}\u{283f}\u{2815}\u{2801}\u{2800}\u{2839}\u{2827}\u{283e}\u{280b}\u{2800}\u{2800}\u{283e}\u{2803}\u{283f}\u{2827}\u{280a}\u{2800}\u{283e}\u{280b}\u{2800}\u{2800}"];
+
+/// Columns between the mark and the wordmark.
+pub const LOCKUP_GAP: usize = 1;
+
+/// Mark and wordmark as one piece of art, so the gradient runs across both.
+pub fn lockup(y: usize) -> String {
+    format!("{}{}{}", MARK[y], " ".repeat(LOCKUP_GAP), WORDMARK[y])
+}
+
+pub fn lockup_width() -> usize {
+    MARK[0].chars().count() + LOCKUP_GAP + WORDMARK[0].chars().count()
+}
+
+/// Colour of cell (x, y) of the lockup under the diagonal multi-stop gradient,
+/// swept top-left to bottom-right across the whole piece.
 pub fn logo_color(t: &Theme, x: usize, y: usize) -> String {
     let stops: Vec<(u8, u8, u8)> = t.logo.iter().map(|s| rgb(s)).collect();
     if stops.is_empty() {
         return t.accent.clone();
     }
-    let w = MARK[0].chars().count().max(1) as f32;
-    let d = (x as f32 / (w - 1.0).max(1.0) + y as f32) / 2.0;
-    let d = d.clamp(0.0, 1.0);
+    let w = (lockup_width() - 1).max(1) as f32;
+    let h = (MARK.len() - 1).max(1) as f32;
+    let d = ((x as f32 / w + y as f32 / h) / 2.0).clamp(0.0, 1.0);
     if stops.len() == 1 {
         let (r, g, b) = stops[0];
         return format!("#{r:02x}{g:02x}{b:02x}");

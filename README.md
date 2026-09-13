@@ -22,10 +22,15 @@ blocked and done, hollow for idle — and `grouped` in the agents header toggles
 to `priority`, which floats blocked agents to the top. `«` collapses the sidebar
 to a strip of dots; `»` brings it back.
 
-The top bar is two rows: the flokr mark on the left, then one powerline tab per
-project with clickable `+` and `−` boxes, and beneath it the focused agent and a
-count of the space's tabs. The mark is a block-grid F in hamr's idiom, swept by
-the same diagonal pink → lilac → mint gradient.
+The top bar is three rows, holding the lockup on the left and one tab per project
+across the top. The mark is a block-grid F in hamr's idiom and the wordmark is
+`flokr` set in Snell Roundhand Black and resolved onto braille cells, the same
+treatment and the same face as the `hamr` wordmark, with one diagonal pink →
+lilac → mint gradient sweeping across both. `tools/braille.py` regenerates it.
+
+Tabs sit on the terminal background with no fill; only the focused one takes a
+block of the accent colour. The third row names the focused agent on the left and
+the space and its tab count on the right, and `+` and `−` add and close tabs.
 
 ## Install
 
