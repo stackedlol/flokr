@@ -16,21 +16,23 @@ agent  = tmux pane         (sidebar, bottom section, with live status)
 ```
 
 The sidebar follows herdr's layout: a `spaces` section over an `agents` section,
-split by a rule. Space rows read `icon workspace` / `branch`; agent rows read
+each opening with its own rule. Space rows read `icon workspace` / `branch`; agent rows read
 `icon workspace · tab` / `agent`. The dot is the status — filled for working,
 blocked and done, hollow for idle — and `grouped` in the agents header toggles
 to `priority`, which floats blocked agents to the top. `«` collapses the sidebar
 to a strip of dots; `»` brings it back.
 
 The top bar is three rows, holding the lockup on the left and one tab per project
-across the top. The mark is a block-grid F in hamr's idiom and the wordmark is
+across the top. The mark is a block-grid F in hamr's idiom, its shaft running up
+past the top bar the way hamr's left pillar rises above its own. The wordmark is
 `flokr` set in Snell Roundhand Black and resolved onto braille cells, the same
 treatment and the same face as the `hamr` wordmark, with one diagonal pink →
 lilac → mint gradient sweeping across both. `tools/braille.py` regenerates it.
 
-Tabs sit on the terminal background with no fill; only the focused one takes a
-block of the accent colour. The third row names the focused agent on the left and
-the space and its tab count on the right, and `+` and `−` add and close tabs.
+Nothing in the bar is filled: tabs, `‹ ›` to step between them, and `+` and `−`
+to add and close one all sit on the terminal background, and the focused tab is
+marked with accent-coloured italics rather than a block. The third row names the
+focused agent on the left and the space and its tab count on the right.
 
 ## Install
 
@@ -69,7 +71,12 @@ Inside the TUI, prefix is `ctrl+b`:
 In the sidebar: `j/k` move, `enter` jumps, `n`/`N` start an agent, `t` adds a
 tab, `s` adds a space, `o` toggles the agent sort, `x` kills, `<` collapses,
 `?` lists keys. Clicking works too — rows, the `new` and `menu` labels, the
-`grouped` toggle, the `«`, and the tab bar's `+` and `−`.
+`grouped` toggle, the `«`, and the tab bar's tabs and buttons.
+
+`new` and `menu` at the foot of the spaces section open popups. `new` offers an
+agent, an agent in a new tab, a tab, or a space; `menu` offers settings, which
+opens `config.toml` in `$EDITOR` beside you, the keybinds reference, a config
+reload, and detach. `+` and `m` open them from the keyboard.
 
 Creating never asks a question. `n` starts an agent of the default type named
 after its directory, `s` opens a space on the directory you are in, `t` adds a

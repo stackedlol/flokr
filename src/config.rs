@@ -58,15 +58,16 @@ impl Default for Theme {
 }
 
 /// The brand mark: a block-grid F in hamr's idiom, two-cell strokes on a
-/// six-row pixel grid folded into three text rows with half blocks.
-pub const MARK: [&str; 3] = ["\u{2588}\u{2588}\u{2580}\u{2580}\u{2580}\u{2580}", "\u{2588}\u{2588}\u{2580}\u{2580}  ", "\u{2588}\u{2588}    "];
+/// six-row pixel grid folded into three text rows with half blocks. The shaft
+/// runs up past the top bar, the way hamr's left pillar rises above its bar.
+pub const MARK: [&str; 3] = ["\u{2588}\u{2588}\u{2584}\u{2584}\u{2584}\u{2584}", "\u{2588}\u{2588}\u{2584}\u{2584}  ", "\u{2588}\u{2588}    "];
 
 /// `flokr` set in Snell Roundhand Black and resolved onto braille cells, the
 /// same treatment (and the same face) as the `hamr` wordmark in the pi vault's
 /// header extension. Each cell carries its own 2x4 grid of dots, so this holds
-/// 48x12 dots in 24x3 character cells. Regenerate with the recipe in
-/// .pi/bin/dotword.py, resolving to braille rather than one mark per cell.
-pub const WORDMARK: [&str; 3] = ["\u{2800}\u{28a0}\u{2876}\u{280b}\u{283f}\u{28a0}\u{28fe}\u{280b}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2880}\u{28fc}\u{280f}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}", "\u{28f0}\u{287f}\u{2813}\u{2802}\u{28a0}\u{287f}\u{2883}\u{2800}\u{28a0}\u{2876}\u{2892}\u{28e6}\u{28c0}\u{2800}\u{2880}\u{28fe}\u{28df}\u{28f6}\u{2806}\u{2800}\u{2880}\u{28f6}\u{28b6}\u{28f6}", "\u{285f}\u{2801}\u{2800}\u{2800}\u{283f}\u{2815}\u{2801}\u{2800}\u{2839}\u{2827}\u{283e}\u{280b}\u{2800}\u{2800}\u{283e}\u{2803}\u{283f}\u{2827}\u{280a}\u{2800}\u{283e}\u{280b}\u{2800}\u{2800}"];
+/// 32x12 dots in 16x3 character cells. Set solid, with no letterspacing, so the
+/// script keeps its natural joins. Regenerate with tools/braille.py.
+pub const WORDMARK: [&str; 3] = ["\u{2800}\u{28a0}\u{2876}\u{288b}\u{28ff}\u{280b}\u{2800}\u{2800}\u{2800}\u{2880}\u{28fc}\u{280f}\u{2800}\u{2800}\u{2800}\u{2800}", "\u{28f0}\u{287f}\u{28b3}\u{287f}\u{28a1}\u{2876}\u{2892}\u{28e6}\u{28c0}\u{28fe}\u{28d7}\u{28f6}\u{2886}\u{28f6}\u{28b6}\u{28f6}", "\u{285f}\u{2801}\u{283f}\u{2815}\u{283b}\u{2827}\u{281e}\u{2823}\u{283f}\u{2803}\u{283f}\u{2807}\u{283e}\u{2803}\u{2800}\u{2800}"];
 
 /// Columns between the mark and the wordmark.
 pub const LOCKUP_GAP: usize = 1;

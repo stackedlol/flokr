@@ -22,7 +22,6 @@ struct SpaceRow {
     label: String,
     branch: String,
     agg: Option<Status>,
-    here: bool,
 }
 
 struct AgentRow {
@@ -37,6 +36,51 @@ enum Prompt {
     Agent { tab: bool },
     Space,
     Kill,
+}
+
+/// What the `new` and `menu` buttons open, and the keys overlay.
+#[derive(Clone, Copy, PartialEq)]
+enum Overlay {
+    None,
+    New,
+    Menu,
+    Keys,
+}
+
+/// One line of a popup: a label and what picking it does.
+#[derive(Clone, Copy)]
+enum Act {
+    Agent { tab: bool },
+    Tab,
+    Space,
+    Settings,
+    Keys,
+    Reload,
+    Detach,
+}
+
+const NEW_ITEMS: [(&str, Act); 4] = [
+    ("agent", Act::Agent { tab: false }),
+    ("agent in new tab", Act::Agent { tab: true }),
+    ("tab", Act::Tab),
+    ("space", Act::Space),
+];
+
+const MENU_ITEMS: [(&str, Act); 4] = [
+    ("settings", Act::Settings),
+    ("keybinds", Act::Keys),
+    ("reload config", Act::Reload),
+    ("detach", Act::Detach),
+];
+
+impl Overlay {
+    fn items(self) -> &'static [(&'static str, Act)] {
+        match self {
+            Overlay::New => &NEW_ITEMS,
+            Overlay::Menu => &MENU_ITEMS,
+            _ => &[],
+        }
+    }
 }
 
 /// Sort/group mode for the agents section, mirroring herdr's toggle.
@@ -56,11 +100,12 @@ impl Sort {
 }
 
 struct Palette {
+    ink: Color,
+    edge: Color,
     text: Color,
     accent: Color,
     dim: Color,
     line: Color,
-    sel: Color,
     working: Color,
     blocked: Color,
     done: Color,
@@ -71,11 +116,12 @@ impl Palette {
     fn new(t: &config::Theme) -> Palette {
         let c = |h: &str| { let (r, g, b) = config::rgb(h); Color::Rgb(r, g, b) };
         Palette {
+            ink: c(&t.ink),
+            edge: c(&t.border_active),
             text: c(&t.text),
             accent: c(&t.accent),
             dim: c(&t.dim),
             line: c(&t.line),
-            sel: c(&t.sel),
             working: c(&t.working),
             blocked: c(&t.blocked),
             done: c(&t.done),
@@ -103,7 +149,8 @@ impl Palette {
     }
 }
 
-const HEADER_ROWS: u16 = 2;
+/// A section opens with a rule, its name, and a blank line.
+const HEADER_ROWS: u16 = 3;
 const COLLAPSED_W: u16 = 4;
 
 struct App {
@@ -122,7 +169,8 @@ struct App {
     seen: HashMap<String, (u64, Instant)>,
     prompt: Option<(Prompt, String, String)>,
     msg: Option<(String, Instant)>,
-    help: bool,
+    overlay: Overlay,
+    over_sel: usize,
     collapsed: bool,
     last_resize: Instant,
     lonely: u8,
@@ -189,7 +237,6 @@ impl App {
                 name: s.name.clone(),
                 label: s.label.clone(),
                 branch: status::git_branch(&s.path).unwrap_or_default(),
-                here: s.name == self.my_session,
             })
             .collect();
         self.agents = agents;
@@ -341,6 +388,49 @@ impl App {
         self.refresh();
     }
 
+    fn act(&mut self, a: Act) {
+        self.overlay = Overlay::None;
+        match a {
+            Act::Agent { tab } => self.new_agent(tab),
+            Act::Tab => {
+                let t = self.target_pane();
+                match cli::tab_new(&self.cfg, t.as_deref(), None) {
+                    Ok(_) => self.say("new tab"),
+                    Err(e) => self.say(format!("error: {e}")),
+                }
+            }
+            Act::Space => self.new_space(),
+            Act::Settings => {
+                let editor = std::env::var("VISUAL").or_else(|_| std::env::var("EDITOR")).unwrap_or_else(|_| "vi".into());
+                let cmd = format!("{editor} {}", config::path().display());
+                match tmux::run(&["split-window", "-h", "-t", &self.my_window, &cmd]) {
+                    Ok(_) => self.say("editing config.toml"),
+                    Err(e) => self.say(format!("error: {e}")),
+                }
+            }
+            Act::Keys => self.overlay = Overlay::Keys,
+            Act::Reload => {
+                let conf = tmux::conf_path();
+                let _ = tmux::run(&["source-file", &conf.to_string_lossy()]);
+                match config::load() {
+                    Ok(c) => {
+                        self.pal = Palette::new(&c.theme);
+                        self.cfg = c;
+                        self.say("config reloaded");
+                    }
+                    Err(e) => self.say(format!("error: {e}")),
+                }
+            }
+            Act::Detach => { let _ = tmux::run(&["detach-client"]); }
+        }
+        self.refresh();
+    }
+
+    fn open(&mut self, o: Overlay) {
+        self.overlay = o;
+        self.over_sel = 0;
+    }
+
     fn toggle_sort(&mut self) {
         self.sort = if self.sort == Sort::Spaces { Sort::Priority } else { Sort::Spaces };
         self.refresh();
@@ -357,8 +447,17 @@ impl App {
             }
             return true;
         }
-        if self.help {
-            self.help = false;
+        if self.overlay != Overlay::None {
+            let items = self.overlay.items();
+            match code {
+                KeyCode::Esc | KeyCode::Char('q') => self.overlay = Overlay::None,
+                _ if items.is_empty() => self.overlay = Overlay::None,
+                KeyCode::Char('j') | KeyCode::Down => self.over_sel = (self.over_sel + 1) % items.len(),
+                KeyCode::Char('k') | KeyCode::Up => self.over_sel = (self.over_sel + items.len() - 1) % items.len(),
+                KeyCode::Enter => { let a = items[self.over_sel].1; self.act(a); }
+                KeyCode::Char('c') if mods.contains(KeyModifiers::CONTROL) => return false,
+                _ => {}
+            }
             return true;
         }
         if self.collapsed {
@@ -400,7 +499,9 @@ impl App {
                 }
             }
             KeyCode::Char('r') => self.refresh(),
-            KeyCode::Char('?') => self.help = true,
+            KeyCode::Char('?') => self.open(Overlay::Keys),
+            KeyCode::Char('m') => self.open(Overlay::Menu),
+            KeyCode::Char('+') => self.open(Overlay::New),
             KeyCode::Char('q') => { let _ = tmux::run(&["detach-client"]); }
             KeyCode::Char('c') if mods.contains(KeyModifiers::CONTROL) => return false,
             _ => {}
@@ -421,9 +522,27 @@ impl App {
             return;
         }
         let (spaces_h, divider_y, last) = self.geom(h);
+
+        // A popup swallows the click: pick the row under it, or dismiss.
+        if self.overlay != Overlay::None {
+            let items = self.overlay.items();
+            let bh = (items.len().max(HELP.len().min(h as usize)) + 2) as u16;
+            let top = spaces_h.saturating_sub(1 + bh);
+            let i = row.checked_sub(top + 1).map(usize::from);
+            match i.filter(|i| *i < items.len()) {
+                Some(i) => { let a = items[i].1; self.act(a); }
+                None => self.overlay = Overlay::None,
+            }
+            return;
+        }
+
         // "new" / "menu" footer of the spaces section
         if row + 1 == spaces_h {
-            if col < 5 { self.new_agent(false) } else if col + 6 >= w { self.help = true }
+            if col < 5 {
+                self.open(Overlay::New);
+            } else if col + 6 >= w {
+                self.open(Overlay::Menu);
+            }
             return;
         }
         // "agents" header: the right-hand label toggles sort
@@ -439,8 +558,8 @@ impl App {
         if row >= HEADER_ROWS && row + 1 < spaces_h {
             let i = ((row - HEADER_ROWS) / 2) as usize + self.space_scroll;
             if i < self.spaces.len() { self.sel = i; self.go(); }
-        } else if row >= divider_y + HEADER_ROWS + 1 && row < last {
-            let i = ((row - divider_y - HEADER_ROWS - 1) / 2) as usize + self.agent_scroll;
+        } else if row >= divider_y + HEADER_ROWS && row < last {
+            let i = ((row - divider_y - HEADER_ROWS) / 2) as usize + self.agent_scroll;
             if i < self.agents.len() { self.sel = self.spaces.len() + i; self.go(); }
         }
     }
@@ -457,6 +576,8 @@ impl App {
 
         let p = &self.pal;
         let head = Style::default().fg(p.dim).add_modifier(bold);
+        let dim = Style::default().fg(p.dim);
+        let rule = Style::default().fg(p.line);
         let fit = |s: &str, max: usize| -> String {
             let n = s.chars().count();
             if n <= max { s.to_string() } else { s.chars().take(max.saturating_sub(1)).chain(std::iter::once('…')).collect() }
@@ -470,81 +591,68 @@ impl App {
                 Span::styled(r.to_string(), rs),
             ])
         };
-        let pad = move |mut l: Line<'static>, style: Style| -> Line<'static> {
-            let used: usize = l.spans.iter().map(|s| s.content.chars().count()).sum();
-            if used < w { l.spans.push(Span::raw(" ".repeat(w - used))); }
-            l.style(style)
-        };
 
         let (spaces_h, divider_y, last) = self.geom(area.height);
         let mut out: Vec<Line> = Vec::with_capacity(area.height as usize);
 
-        if self.help {
-            for (i, s) in HELP.iter().enumerate() {
-                out.push(Line::from(Span::styled(s.to_string(), if i == 0 { head } else { Style::default().fg(p.dim) })));
-            }
-        } else {
-            // ── spaces ──────────────────────────────────────────────
-            out.push(Line::from(Span::styled(" spaces", head)));
-            out.push(Line::raw(""));
-            let body = spaces_h.saturating_sub(HEADER_ROWS + 1) as usize / 2;
-            self.space_scroll = scroll_to(self.space_scroll, self.sel.min(self.spaces.len().saturating_sub(1)), body);
-            for (i, s) in self.spaces.iter().enumerate().skip(self.space_scroll).take(body) {
-                let on = i == self.sel;
-                let row = if on { Style::default().bg(p.sel) } else { Style::default() };
-                let title = Style::default()
-                    .fg(if on { p.accent } else if s.here { p.text } else { p.text })
-                    .add_modifier(bold);
-                out.push(pad(Line::from(vec![
-                    Span::raw(" "),
-                    Span::styled(Palette::glyph(s.agg), Style::default().fg(p.of(s.agg))),
-                    Span::raw(" "),
-                    Span::styled(fit(&s.label, w.saturating_sub(4)), title),
-                ]), row));
-                out.push(pad(Line::from(vec![
-                    Span::raw("   "),
-                    Span::styled(fit(&s.branch, w.saturating_sub(4)), Style::default().fg(p.dim)),
-                ]), row));
-            }
-            while (out.len() as u16) + 1 < spaces_h { out.push(Line::raw("")); }
-            out.push(split(" new", "menu ", Style::default().fg(p.dim), Style::default().fg(p.dim)));
+        // ── spaces ──────────────────────────────────────────────────
+        out.push(Line::from(Span::styled("─".repeat(w), rule)));
+        out.push(Line::from(Span::styled(" spaces", head)));
+        out.push(Line::raw(""));
+        let body = spaces_h.saturating_sub(HEADER_ROWS + 1) as usize / 2;
+        self.space_scroll = scroll_to(self.space_scroll, self.sel.min(self.spaces.len().saturating_sub(1)), body);
+        for (i, s) in self.spaces.iter().enumerate().skip(self.space_scroll).take(body) {
+            let on = i == self.sel;
+            let name = Style::default().fg(if on { p.accent } else { p.text }).add_modifier(bold);
+            out.push(Line::from(vec![
+                Span::styled(if on { "▌" } else { " " }, Style::default().fg(p.accent)),
+                Span::styled(Palette::glyph(s.agg), Style::default().fg(p.of(s.agg))),
+                Span::raw(" "),
+                Span::styled(fit(&s.label, w.saturating_sub(4)), name),
+            ]));
+            out.push(Line::from(vec![
+                Span::styled(if on { "▌" } else { " " }, Style::default().fg(p.accent)),
+                Span::raw("  "),
+                Span::styled(fit(&s.branch, w.saturating_sub(4)), dim),
+            ]));
+        }
+        while (out.len() as u16) + 1 < spaces_h { out.push(Line::raw("")); }
+        out.push(split(" new", "menu ", dim, dim));
 
-            // ── agents ──────────────────────────────────────────────
-            out.push(Line::from(Span::styled("─".repeat(w), Style::default().fg(p.line))));
-            out.push(split(" agents", &format!("{} ", self.sort.label()), head, head));
-            out.push(Line::raw(""));
-            let body = last.saturating_sub(divider_y + HEADER_ROWS + 1) as usize / 2;
-            let a_sel = self.sel.checked_sub(self.spaces.len());
-            self.agent_scroll = scroll_to(self.agent_scroll, a_sel.unwrap_or(0), body);
-            for (i, a) in self.agents.iter().enumerate().skip(self.agent_scroll).take(body) {
-                let on = a_sel == Some(i);
-                let row = if on { Style::default().bg(p.sel) } else { Style::default() };
-                let here = a.pane.window_id == self.my_window;
-                let sub = Style::default().fg(p.dim);
-                let space = Style::default()
-                    .fg(if on { p.accent } else if here { p.text } else { p.text })
-                    .add_modifier(bold);
-                // `icon workspace · tab`, truncated as one string so the tail elides
-                let text = fit(&format!("{} · {}", a.space, a.tab), w.saturating_sub(4));
-                let mut spans = vec![
-                    Span::raw(" "),
-                    Span::styled(Palette::glyph(Some(a.status)), Style::default().fg(p.of(Some(a.status)))),
-                    Span::raw(" "),
-                ];
-                match text.split_once(" · ") {
-                    Some((l, r)) => {
-                        spans.push(Span::styled(l.to_string(), space));
-                        spans.push(Span::styled(" · ", sub));
-                        spans.push(Span::styled(r.to_string(), sub));
-                    }
-                    None => spans.push(Span::styled(text, space)),
+        // ── agents ──────────────────────────────────────────────────
+        out.push(Line::from(Span::styled("─".repeat(w), rule)));
+        out.push(split(" agents", &format!("{} ", self.sort.label()), head, head));
+        out.push(Line::raw(""));
+        let body = last.saturating_sub(divider_y + HEADER_ROWS) as usize / 2;
+        let a_sel = self.sel.checked_sub(self.spaces.len());
+        self.agent_scroll = scroll_to(self.agent_scroll, a_sel.unwrap_or(0), body);
+        for (i, a) in self.agents.iter().enumerate().skip(self.agent_scroll).take(body) {
+            let on = a_sel == Some(i);
+            let here = a.pane.window_id == self.my_window;
+            let space = Style::default()
+                .fg(if on { p.accent } else { p.text })
+                .add_modifier(if here || on { bold } else { Modifier::empty() });
+            // `icon workspace · tab`, truncated as one string so the tail elides
+            let text = fit(&format!("{} · {}", a.space, a.tab), w.saturating_sub(4));
+            let mut spans = vec![
+                Span::styled(if on { "▌" } else { " " }, Style::default().fg(p.accent)),
+                Span::styled(Palette::glyph(Some(a.status)), Style::default().fg(p.of(Some(a.status)))),
+                Span::raw(" "),
+            ];
+            match text.split_once(" · ") {
+                Some((l, r)) => {
+                    spans.push(Span::styled(l.to_string(), space));
+                    spans.push(Span::styled(" · ", dim));
+                    spans.push(Span::styled(r.to_string(), dim));
                 }
-                out.push(pad(Line::from(spans), row));
-                out.push(pad(Line::from(vec![
-                    Span::raw("   "),
-                    Span::styled(fit(&a.kind, w.saturating_sub(4)), sub),
-                ]), row));
+                None => spans.push(Span::styled(text, space)),
             }
+            out.push(Line::from(spans));
+            out.push(Line::from(vec![
+                Span::styled(if on { "▌" } else { " " }, Style::default().fg(p.accent)),
+                Span::raw("  "),
+                Span::styled(fit(&a.kind, w.saturating_sub(4)), dim),
+            ]));
         }
         while (out.len() as u16) < last { out.push(Line::raw("")); }
 
@@ -560,12 +668,57 @@ impl App {
                 Some((m, at)) if at.elapsed() < Duration::from_secs(4) => format!(" {m}"),
                 _ => " n new · t tab · ? keys".to_string(),
             };
-            split(&fit(&text, w.saturating_sub(3)), "« ", Style::default().fg(p.dim), Style::default().fg(p.dim))
+            split(&fit(&text, w.saturating_sub(3)), "« ", dim, dim)
         };
 
         out.truncate(last as usize);
         f.render_widget(Paragraph::new(out), Rect { x: area.x, y: area.y, width: area.width, height: last });
         f.render_widget(Paragraph::new(bottom), Rect { x: area.x, y: area.y + last, width: area.width, height: 1 });
+
+        if self.overlay != Overlay::None {
+            self.draw_overlay(f, area, spaces_h);
+        }
+    }
+
+    /// A bordered popup: the `new` and `menu` lists, or the keys reference.
+    /// It sits just above the new/menu row it belongs to.
+    fn draw_overlay(&self, f: &mut Frame, area: Rect, spaces_h: u16) {
+        let p = &self.pal;
+        let items = self.overlay.items();
+        let labels: Vec<String> = if items.is_empty() {
+            HELP.iter().map(|s| s.to_string()).collect()
+        } else {
+            items.iter().map(|(l, _)| l.to_string()).collect()
+        };
+        let inner = labels.iter().map(|l| l.chars().count()).max().unwrap_or(4).max(8);
+        let bw = (inner + 4).min(area.width as usize) as u16;
+        let bh = (labels.len() + 2).min(area.height as usize) as u16;
+        // above the new/menu row when it fits, otherwise pinned to the top
+        let y = area.y + spaces_h.saturating_sub(1 + bh).min(area.height - bh);
+        let x = area.x + area.width.saturating_sub(bw);
+        let rect = Rect { x, y, width: bw, height: bh };
+
+        let edge = Style::default().fg(p.edge);
+        let inner_w = bw as usize - 2;
+        let mut lines = vec![Line::from(Span::styled(format!("┌{}┐", "─".repeat(inner_w)), edge))];
+        for (i, l) in labels.iter().enumerate() {
+            let on = !items.is_empty() && i == self.over_sel;
+            let text = format!(" {l:<w$} ", w = inner_w.saturating_sub(2));
+            let style = if on {
+                Style::default().fg(p.ink).bg(p.edge).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(p.text)
+            };
+            lines.push(Line::from(vec![
+                Span::styled("│", edge),
+                Span::styled(text, style),
+                Span::styled("│", edge),
+            ]));
+        }
+        lines.push(Line::from(Span::styled(format!("└{}┘", "─".repeat(inner_w)), edge)));
+        lines.truncate(bh as usize);
+        f.render_widget(ratatui::widgets::Clear, rect);
+        f.render_widget(Paragraph::new(lines), rect);
     }
 
     /// Collapsed: just the status dots, spaces over agents, and a » to reopen.
@@ -593,13 +746,13 @@ impl App {
     }
 }
 
-const HELP: [&str; 23] = [
+const HELP: [&str; 24] = [
     " keys", "", " j/k   move", " enter go", " tab   main pane", " n     new agent",
     " N     agent in new tab", " a/A   agent, named", " t     new tab", " s     new space",
-    " S     space, named", " o     sort agents",
+    " S     space, named", " +     new menu", " m     menu", " o     sort agents",
     " x     kill", " <     collapse", " q     detach", "",
     " prefix ctrl+b then", " n/N/t/S same as above", " v/-   split shell",
-    " x/X   kill pane/tab", " h/j/k/l panes", " 1-9   tabs", " Space sidebar",
+    " x/X   kill pane/tab", " h/j/k/l panes", " 1-9   tabs",
 ];
 
 /// Keep `sel` inside a window of `body` rows starting at `scroll`.
@@ -647,7 +800,8 @@ pub fn run(cfg: Config) -> Result<(), String> {
         seen: HashMap::new(),
         prompt: None,
         msg: None,
-        help: false,
+        overlay: Overlay::None,
+        over_sel: 0,
         collapsed,
         last_resize: Instant::now() - Duration::from_secs(5),
         lonely: 0,
