@@ -8,8 +8,6 @@ use std::path::PathBuf;
 #[serde(default)]
 pub struct Config {
     pub sidebar_width: u16,
-    /// Characters of window name shown inside a tab; the box is this plus four.
-    pub tab_width: u16,
     /// Sweep a highlight across the mark, the way the pi vault's header does.
     pub animate: bool,
     pub default_agent: String,
@@ -183,7 +181,6 @@ pub struct Space {
 pub const DEFAULT_TOML: &str = r##"# flokr config. Everything here is optional.
 
 sidebar_width = 30
-tab_width = 14
 animate = true
 default_agent = "claude"
 
@@ -222,7 +219,7 @@ cmd = "codehamr"
 
 impl Default for Config {
     fn default() -> Self {
-        Config { sidebar_width: 30, tab_width: 14, animate: true, default_agent: "claude".into(), agents: BTreeMap::new(), spaces: vec![], theme: Theme::default() }
+        Config { sidebar_width: 30, animate: true, default_agent: "claude".into(), agents: BTreeMap::new(), spaces: vec![], theme: Theme::default() }
     }
 }
 

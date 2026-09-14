@@ -22,28 +22,28 @@ blocked and done, hollow for idle — and `grouped` in the agents header toggles
 to `priority`, which floats blocked agents to the top. `«` collapses the sidebar
 to a strip of dots; `»` brings it back.
 
-The top bar is three rows, holding the wordmark on the left and one tab per
-project across the top. The wordmark is
+The top bar is three rows, with the wordmark centred over the sidebar and one tab
+per project beside it. The wordmark is
 `flokr` set in Snell Roundhand Black and resolved onto braille cells, the same
 treatment and the same face as the `hamr` wordmark, with one diagonal pink →
 lilac → mint gradient sweeping across both. `tools/braille.py` regenerates it.
 
 The chrome is transparent, so a terminal backdrop shows through it. Setting
 `panel` to a colour backs the sidebar and the bar with it instead, for a busy
-backdrop. A full-width rule closes the bar off from the terminal below it, and
-doubles as the spaces section's own top divider.
+backdrop. Every row of the bar carries the pane edge at the sidebar's boundary
+column, so the divider runs unbroken from the very top of the screen.
 
 A highlight sweeps the wordmark every few seconds and rests between passes, the
 same shimmer the pi vault's header runs, with the gradient staying put so the
 mark reads as catching the light. Only the sidebar that is actually on screen
 paints it, one tmux call per frame, and `animate = false` turns it off.
 
-Tabs are outlined boxes spanning all three rows, so they fill the bar rather than
-sit in it. The focused one is outlined in white with an accent-coloured italic
-name; the rest fade back to a faint outline and dim text. Names are padded to
-`tab_width` characters so the boxes line up. `‹ ›` step between tabs and `+` and
-`−` add and close one, all clickable and left unboxed so they stay quiet. The
-third row ends with the focused agent, the space, and its tab count.
+Tabs are laid out like herdr's: one row of filled blocks with no borders, each
+sized to its name with two spaces either side and a column of gap between. The
+focused one is knocked out of a block of the accent colour; the rest are white on
+a quiet fill. `<` and `>` step between tabs and `+` and `−` add and close one,
+all clickable. The third row ends with the focused agent, the space, and its tab
+count.
 
 ## Install
 
@@ -94,7 +94,8 @@ rather than splitting beside it and leaving a dead terminal behind. Windows are
 built sidebar first, with the main pane sized on the way in, so a shell prompt is
 not redrawn once per resize on the way to the final layout.
 
-Creating never asks a question. `n` starts an agent of the default type named
+Nothing asks a question. Creating takes a default and closing just closes: a
+space is a tmux session and an agent is a pane, both cheap to open again. `n` starts an agent of the default type named
 after its directory, `s` opens a space on the directory you are in, `t` adds a
 tab. The capital key is the one that prompts for a name: `a`/`A` for an agent,
 `S` for a space, `T` for a tab elsewhere. Only destructive keys confirm.
@@ -135,8 +136,9 @@ Colors live in a `[theme]` table of hex strings and feed both the sidebar and th
 generated tmux config, so changing `accent` restyles the active tab and the
 selected row together, and `logo` restyles the mark's gradient. `line` and
 `border` are white by default, for the sidebar rules and the pane borders, and
-`faint` is what an unfocused tab's outline fades to. `panel` backs the sidebar and
-the bar when set, and leaves them transparent when empty. The defaults are
+`panel` backs the sidebar and
+the bar when set, and leaves them transparent when empty. `tab` is the quiet fill
+behind an unfocused tab and the bar's buttons. The defaults are
 the `pastel` theme from the life-os pi vault, and panes are left transparent so a
 terminal backdrop shows through. Space names may contain dots; tmux rewrites them in its own
 session names, so flokr keeps the name you typed as a display label.

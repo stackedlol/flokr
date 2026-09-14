@@ -35,7 +35,6 @@ struct AgentRow {
 enum Prompt {
     Agent { tab: bool },
     Space,
-    Kill,
 }
 
 /// What the `new` and `menu` buttons open, and the keys overlay.
@@ -382,17 +381,6 @@ impl App {
                     tmux::run(&["switch-client", "-t", &format!("{name}:")]).map(|_| format!("space {name}"))
                 }),
             },
-            Prompt::Kill => {
-                if buf.trim() != "y" {
-                    Ok("kept".into())
-                } else if let Some(a) = self.sel_agent() {
-                    tmux::run(&["kill-pane", "-t", &a.pane.pane_id]).map(|_| "killed".into())
-                } else if let Some(s) = self.sel_space() {
-                    tmux::run(&["kill-session", "-t", &format!("{}:", s.name)]).map(|_| "killed".into())
-                } else {
-                    Ok(String::new())
-                }
-            }
         };
         match r {
             Ok(m) => self.say(m),
@@ -402,6 +390,22 @@ impl App {
     }
 
     /// Start an agent right away: default type, name derived from the directory.
+    /// Close whatever is selected. No confirmation: a space is a tmux session
+    /// and an agent is a pane, both cheap to open again.
+    fn kill_selected(&mut self) {
+        let r = match (self.sel_agent(), self.sel_space()) {
+            (Some(a), _) => tmux::run(&["kill-pane", "-t", &a.pane.pane_id]).map(|_| "closed"),
+            (None, Some(s)) => tmux::run(&["kill-session", "-t", &format!("{}:", s.name)]).map(|_| "closed"),
+            _ => Ok(""),
+        };
+        match r {
+            Ok(m) if !m.is_empty() => self.say(m),
+            Err(e) => self.say(format!("error: {e}")),
+            _ => {}
+        }
+        self.refresh();
+    }
+
     fn new_agent(&mut self, tab: bool) {
         let target = self.target_pane();
         match cli::agent_new(&self.cfg, None, None, target.as_deref(), None, tab) {
@@ -534,14 +538,7 @@ impl App {
                     Err(e) => self.say(format!("error: {e}")),
                 }
             }
-            KeyCode::Char('x') => {
-                if let Some(a) = self.sel_agent() {
-                    let n = format!("{} · {}", a.space, a.tab);
-                    self.prompt = Some((Prompt::Kill, format!("kill {n}? y/n"), String::new()));
-                } else if let Some(s) = self.sel_space() {
-                    self.prompt = Some((Prompt::Kill, format!("kill space {}? y/n", s.label), String::new()));
-                }
-            }
+            KeyCode::Char('x') => self.kill_selected(),
             KeyCode::Char('r') => self.refresh(),
             KeyCode::Char('?') => self.open(Overlay::Keys),
             KeyCode::Char('m') => self.open(Overlay::Menu),
@@ -794,7 +791,7 @@ const HELP: [&str; 24] = [
     " keys", "", " j/k   move", " enter go", " tab   main pane", " n     new agent",
     " N     agent in new tab", " a/A   agent, named", " t     new tab", " s     new space",
     " S     space, named", " +     new menu", " m     menu", " o     sort agents",
-    " x     kill", " <     collapse", " q     detach", "",
+    " x     close", " <     collapse", " q     detach", "",
     " prefix ctrl+b then", " n/N/t/S same as above", " v/-   split shell",
     " x/X   kill pane/tab", " h/j/k/l panes", " 1-9   tabs",
 ];

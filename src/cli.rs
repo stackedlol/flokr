@@ -238,58 +238,40 @@ pub fn logo_row(t: &config::Theme, y: usize, shine: Option<&config::Shine>) -> S
         .collect()
 }
 
-/// The three rows of the tab strip. Each tab is an outlined box spanning the
-/// whole bar, so the name needs a fixed width for the borders to line up.
-/// No top-level comma may appear inside `#{W:a,b}`, hence one attribute per `#[]`.
-fn tab_rows(cfg: &Config) -> [String; 3] {
+/// The tab strip, copied from herdr's: one row of filled blocks, no borders,
+/// each tab its name with two spaces either side, a column of gap between them.
+/// The focused tab is knocked out of a block of the accent colour; the rest are
+/// white on a quiet fill. No top-level comma may appear inside `#{W:a,b}`,
+/// hence one attribute per `#[]`.
+fn tab_strip(cfg: &Config) -> String {
     let t = &cfg.theme;
-    let n = cfg.tab_width.max(4) as usize;
-    const H: char = '\u{2500}';
-    const V: char = '\u{2502}';
-    let bar: String = std::iter::repeat(H).take(n + 2).collect();
-    let name = format!("#{{p{n}:#{{={n}:#{{window_name}}}}}}");
     let range = "#[range=window|#{window_index}]";
-    let bg = t.panel_bg();
-
-    let edge = |c: &str, l: char, r: char| format!("{range}#[fg={c}]#[bg={bg}]{l}{bar}{r}#[norange] ");
-    let top = |c: &str| edge(c, '\u{250c}', '\u{2510}');
-    let bottom = |c: &str| edge(c, '\u{2514}', '\u{2518}');
-    let mid = |c: &str, fg: &str, em: (&str, &str)| {
-        format!(
-            "{range}#[fg={c}]#[bg={bg}]{V}#[fg={fg}]{} {name} #[fg={c}]{}{V}#[norange] ",
-            em.0, em.1
-        )
+    let knockout = if t.panel.is_empty() { &t.ink } else { &t.panel };
+    let tab = |fg: &str, bg: &str| {
+        format!("{range}#[fg={fg}]#[bg={bg}]  #{{window_name}}  #[fg=default]#[bg={}]#[norange] ", t.panel_bg())
     };
-
-    let plain = ("", "");
-    let strong = ("#[bold]#[italics]", "#[noitalics]#[nobold]");
-    [
-        format!("#{{W:{},{}}}", top(&t.faint), top(&t.border)),
-        format!(
-            "#{{W:{},{}}}",
-            mid(&t.faint, &t.dim, plain),
-            mid(&t.border, &t.accent, strong)
-        ),
-        format!("#{{W:{},{}}}", bottom(&t.faint), bottom(&t.border)),
-    ]
+    format!("#{{W:{},{}}}", tab(&t.text, &t.tab), tab(knockout, &t.accent))
 }
 
-/// A clickable button on the bar, unboxed so it stays quiet beside the tabs.
+/// A clickable button on the strip, styled like herdr's scroll and new-tab keys.
 fn button(t: &config::Theme, name: &str, glyph: &str) -> String {
-    format!("#[range=user|{name}]#[fg={}]#[bg={}] {glyph} #[norange]", t.dim, t.panel_bg())
+    format!(
+        "#[range=user|{name}]#[fg={}]#[bg={}] {glyph} #[fg=default]#[bg={}]#[norange] ",
+        t.dim, t.tab, t.panel_bg()
+    )
 }
 
 fn write_tmux_conf(cfg: &Config) -> Result<(), String> {
     let t = &cfg.theme;
-    // The tab strip starts past whichever is wider, the sidebar or the lockup.
-    let left = (cfg.sidebar_width as usize).max(config::lockup_width());
-    let tabs = tab_rows(cfg);
-    let nav = format!("{}{}", button(t, "prevtab", "\u{2039}"), button(t, "nexttab", "\u{203a}"));
+    // The wordmark is centred over the sidebar, and the pane edge is drawn at the
+    // sidebar's boundary column so the divider carries on up through the bar.
+    let side = (cfg.sidebar_width as usize).max(config::lockup_width());
+    let slack = side - config::lockup_width();
+    let (padl, padr) = (slack / 2, slack - slack / 2);
+    let nav = format!("{}{}", button(t, "prevtab", "<"), button(t, "nexttab", ">"));
     let add = format!("{}{}", button(t, "addtab", "+"), button(t, "deltab", "\u{2212}"));
     let text = format!("# flokr-exe: {}\n{}", exe(), include_str!("flokr.tmux.conf"))
-        .replace("{{TABS0}}", &tabs[0])
-        .replace("{{TABS1}}", &tabs[1])
-        .replace("{{TABS2}}", &tabs[2])
+        .replace("{{TABS}}", &tab_strip(cfg))
         .replace("{{NAV}}", &nav)
         .replace("{{ADD}}", &add)
         .replace("{{EXE}}", &exe())
@@ -297,8 +279,9 @@ fn write_tmux_conf(cfg: &Config) -> Result<(), String> {
         .replace("{{LOGO0}}", "#{@flokr_logo0}")
         .replace("{{LOGO1}}", "#{@flokr_logo1}")
         .replace("{{LOGO2}}", "#{@flokr_logo2}")
-        .replace("{{RULE}}", &"\u{2500}".repeat(500))
-        .replace("{{PAD}}", &" ".repeat(left - config::lockup_width() + 1))
+        .replace("{{PADL}}", &" ".repeat(padl))
+        .replace("{{PADR}}", &" ".repeat(padr))
+        .replace("{{EDGE}}", &format!("#[fg={}]#[bg={}]{}", t.border, t.panel_bg(), '\u{2502}'))
         .replace("{{INK}}", &t.ink)
         .replace("{{TEXT}}", &t.text)
         .replace("{{DIM}}", &t.dim)
