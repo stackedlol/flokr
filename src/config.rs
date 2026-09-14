@@ -8,6 +8,8 @@ use std::path::PathBuf;
 #[serde(default)]
 pub struct Config {
     pub sidebar_width: u16,
+    /// Characters of window name shown inside a tab; the box is this plus four.
+    pub tab_width: u16,
     pub default_agent: String,
     pub agents: BTreeMap<String, Agent>,
     pub spaces: Vec<Space>,
@@ -23,7 +25,8 @@ pub struct Theme {
     pub text: String,     // primary text
     pub accent: String,   // pink: active tab, selected row
     pub dim: String,      // slate: secondary text
-    pub line: String,     // ash: rules
+    pub line: String,     // rules in the sidebar
+    pub faint: String,    // unfocused tab outlines
     pub sel: String,      // selected row background
     pub tab: String,      // inactive tab block
     pub border: String,   // pane border
@@ -43,10 +46,11 @@ impl Default for Theme {
             text: "#f4f2f5".into(),
             accent: "#f2a8c4".into(),
             dim: "#8d8b96".into(),
-            line: "#5f5d66".into(),
+            line: "#f4f2f5".into(),
+            faint: "#5f5d66".into(),
             sel: "#332f3b".into(),
             tab: "#2a2730".into(),
-            border: "#3a3742".into(),
+            border: "#f4f2f5".into(),
             border_active: "#a6d8b0".into(),
             working: "#e8c9a0".into(),
             blocked: "#e58b8b".into(),
@@ -132,6 +136,7 @@ pub struct Space {
 pub const DEFAULT_TOML: &str = r##"# flokr config. Everything here is optional.
 
 sidebar_width = 30
+tab_width = 14
 default_agent = "claude"
 
 # Agents are just shell commands (+ optional env). Add your own.
@@ -168,7 +173,7 @@ cmd = "codehamr"
 
 impl Default for Config {
     fn default() -> Self {
-        Config { sidebar_width: 30, default_agent: "claude".into(), agents: BTreeMap::new(), spaces: vec![], theme: Theme::default() }
+        Config { sidebar_width: 30, tab_width: 14, default_agent: "claude".into(), agents: BTreeMap::new(), spaces: vec![], theme: Theme::default() }
     }
 }
 

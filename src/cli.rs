@@ -224,11 +224,59 @@ fn logo_row(t: &config::Theme, y: usize) -> String {
         .collect()
 }
 
+/// The three rows of the tab strip. Each tab is an outlined box spanning the
+/// whole bar, so the name needs a fixed width for the borders to line up.
+/// No top-level comma may appear inside `#{W:a,b}`, hence one attribute per `#[]`.
+fn tab_rows(cfg: &Config) -> [String; 3] {
+    let t = &cfg.theme;
+    let n = cfg.tab_width.max(4) as usize;
+    const H: char = '\u{2500}';
+    const V: char = '\u{2502}';
+    let bar: String = std::iter::repeat(H).take(n + 2).collect();
+    let name = format!("#{{p{n}:#{{={n}:#{{window_name}}}}}}");
+    let range = "#[range=window|#{window_index}]";
+
+    let edge = |c: &str, l: char, r: char| format!("{range}#[fg={c}]#[bg=default]{l}{bar}{r}#[norange] ");
+    let top = |c: &str| edge(c, '\u{250c}', '\u{2510}');
+    let bottom = |c: &str| edge(c, '\u{2514}', '\u{2518}');
+    let mid = |c: &str, fg: &str, em: (&str, &str)| {
+        format!(
+            "{range}#[fg={c}]#[bg=default]{V}#[fg={fg}]{} {name} #[fg={c}]{}{V}#[norange] ",
+            em.0, em.1
+        )
+    };
+
+    let plain = ("", "");
+    let strong = ("#[bold]#[italics]", "#[noitalics]#[nobold]");
+    [
+        format!("#{{W:{},{}}}", top(&t.faint), top(&t.border)),
+        format!(
+            "#{{W:{},{}}}",
+            mid(&t.faint, &t.dim, plain),
+            mid(&t.border, &t.accent, strong)
+        ),
+        format!("#{{W:{},{}}}", bottom(&t.faint), bottom(&t.border)),
+    ]
+}
+
+/// A clickable button on the bar, unboxed so it stays quiet beside the tabs.
+fn button(t: &config::Theme, name: &str, glyph: &str) -> String {
+    format!("#[range=user|{name}]#[fg={}]#[bg=default] {glyph} #[norange]", t.dim)
+}
+
 fn write_tmux_conf(cfg: &Config) -> Result<(), String> {
     let t = &cfg.theme;
     // The tab strip starts past whichever is wider, the sidebar or the lockup.
     let left = (cfg.sidebar_width as usize).max(config::lockup_width());
+    let tabs = tab_rows(cfg);
+    let nav = format!("{}{}", button(t, "prevtab", "\u{2039}"), button(t, "nexttab", "\u{203a}"));
+    let add = format!("{}{}", button(t, "addtab", "+"), button(t, "deltab", "\u{2212}"));
     let text = format!("# flokr-exe: {}\n{}", exe(), include_str!("flokr.tmux.conf"))
+        .replace("{{TABS0}}", &tabs[0])
+        .replace("{{TABS1}}", &tabs[1])
+        .replace("{{TABS2}}", &tabs[2])
+        .replace("{{NAV}}", &nav)
+        .replace("{{ADD}}", &add)
         .replace("{{EXE}}", &exe())
         .replace("{{CONF}}", &tmux::conf_path().to_string_lossy())
         .replace("{{LOGO0}}", &logo_row(t, 0))
@@ -243,6 +291,7 @@ fn write_tmux_conf(cfg: &Config) -> Result<(), String> {
         .replace("{{TAB}}", &t.tab)
         .replace("{{BORDER_ACTIVE}}", &t.border_active)
         .replace("{{BORDER}}", &t.border)
+        .replace("{{FAINT}}", &t.faint)
         .replace("{{ACCENT}}", &t.accent);
     std::fs::write(tmux::conf_path(), text).map_err(|e| e.to_string())
 }

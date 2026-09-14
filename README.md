@@ -29,10 +29,12 @@ past the top bar the way hamr's left pillar rises above its own. The wordmark is
 treatment and the same face as the `hamr` wordmark, with one diagonal pink →
 lilac → mint gradient sweeping across both. `tools/braille.py` regenerates it.
 
-Nothing in the bar is filled: tabs, `‹ ›` to step between them, and `+` and `−`
-to add and close one all sit on the terminal background, and the focused tab is
-marked with accent-coloured italics rather than a block. The third row names the
-focused agent on the left and the space and its tab count on the right.
+Tabs are outlined boxes spanning all three rows, so they fill the bar rather than
+sit in it. The focused one is outlined in white with an accent-coloured italic
+name; the rest fade back to a faint outline and dim text. Names are padded to
+`tab_width` characters so the boxes line up. `‹ ›` step between tabs and `+` and
+`−` add and close one, all clickable and left unboxed so they stay quiet. The
+third row ends with the focused agent, the space, and its tab count.
 
 ## Install
 
@@ -117,7 +119,9 @@ tmux -L flokr                 the server flokr uses; plain tmux commands against
 
 Colors live in a `[theme]` table of hex strings and feed both the sidebar and the
 generated tmux config, so changing `accent` restyles the active tab and the
-selected row together, and `logo` restyles the mark's gradient. The defaults are
+selected row together, and `logo` restyles the mark's gradient. `line` and
+`border` are white by default, for the sidebar rules and the pane borders, and
+`faint` is what an unfocused tab's outline fades to. The defaults are
 the `pastel` theme from the life-os pi vault, and panes are left transparent so a
 terminal backdrop shows through. Space names may contain dots; tmux rewrites them in its own
 session names, so flokr keeps the name you typed as a display label.
