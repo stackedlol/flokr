@@ -59,6 +59,20 @@ pub fn run(argv: Vec<String>) -> Result<(), String> {
     let rest: Vec<String> = a.pos.iter().skip(2).cloned().collect();
     match cmd {
         "help" | "-h" | "--help" => { print!("{HELP}"); Ok(()) }
+        "_tidy" => {
+            // A shell redraws its prompt on resize without clearing the old one,
+            // so a pane built before the client attached carries a stale copy.
+            // Redraw each shell once, then mark it so a later attach is untouched.
+            // The wait lets the resize that follows the attach land first.
+            std::thread::sleep(Duration::from_millis(400));
+            for p in tmux::panes().iter().filter(|p| !p.sidebar && !p.tidied) {
+                if status::kind(p).is_none() {
+                    let _ = tmux::run(&["send-keys", "-t", &p.pane_id, "C-l"]);
+                }
+                tmux::set_pane_opt(&p.pane_id, "@flokr_tidied", "1");
+            }
+            Ok(())
+        }
         "_sidebar" => { let cfg = ensure_setup()?; crate::sidebar::run(cfg) }
         "config" => config_cmd(sub),
         "open" => open(if sub.is_empty() { None } else { Some(sub) }),
@@ -218,7 +232,7 @@ pub fn logo_row(t: &config::Theme, y: usize, shine: Option<&config::Shine>) -> S
             if c == ' ' || c == '\u{2800}' {
                 " ".to_string()
             } else {
-                format!("#[fg={}]#[bg={}]{c}", config::logo_color(t, x, y, shine), t.panel)
+                format!("#[fg={}]#[bg={}]{c}", config::logo_color(t, x, y, shine), t.panel_bg())
             }
         })
         .collect()
@@ -235,7 +249,7 @@ fn tab_rows(cfg: &Config) -> [String; 3] {
     let bar: String = std::iter::repeat(H).take(n + 2).collect();
     let name = format!("#{{p{n}:#{{={n}:#{{window_name}}}}}}");
     let range = "#[range=window|#{window_index}]";
-    let bg = &t.panel;
+    let bg = t.panel_bg();
 
     let edge = |c: &str, l: char, r: char| format!("{range}#[fg={c}]#[bg={bg}]{l}{bar}{r}#[norange] ");
     let top = |c: &str| edge(c, '\u{250c}', '\u{2510}');
@@ -262,7 +276,7 @@ fn tab_rows(cfg: &Config) -> [String; 3] {
 
 /// A clickable button on the bar, unboxed so it stays quiet beside the tabs.
 fn button(t: &config::Theme, name: &str, glyph: &str) -> String {
-    format!("#[range=user|{name}]#[fg={}]#[bg={}] {glyph} #[norange]", t.dim, t.panel)
+    format!("#[range=user|{name}]#[fg={}]#[bg={}] {glyph} #[norange]", t.dim, t.panel_bg())
 }
 
 fn write_tmux_conf(cfg: &Config) -> Result<(), String> {
@@ -294,7 +308,7 @@ fn write_tmux_conf(cfg: &Config) -> Result<(), String> {
         .replace("{{BORDER_ACTIVE}}", &t.border_active)
         .replace("{{BORDER}}", &t.border)
         .replace("{{FAINT}}", &t.faint)
-        .replace("{{PANEL}}", &t.panel)
+        .replace("{{PANEL}}", t.panel_bg())
         .replace("{{ACCENT}}", &t.accent);
     std::fs::write(tmux::conf_path(), text).map_err(|e| e.to_string())
 }
@@ -302,7 +316,7 @@ fn write_tmux_conf(cfg: &Config) -> Result<(), String> {
 /// Paint the lockup into the `@flokr_logo*` options the status bar reads. One
 /// tmux call sets all three rows, so a frame costs a single round trip.
 pub fn paint_logo(t: &config::Theme, shine: Option<&config::Shine>) {
-    let rows: Vec<String> = (0..config::MARK.len()).map(|y| logo_row(t, y, shine)).collect();
+    let rows: Vec<String> = (0..config::lockup_rows()).map(|y| logo_row(t, y, shine)).collect();
     let mut args: Vec<String> = vec![];
     for (y, row) in rows.iter().enumerate() {
         if y > 0 {
@@ -410,26 +424,57 @@ pub fn space_new(cfg: &Config, label: &str, path: Option<&str>) -> Result<String
         Some(p) => abs_path(p)?,
         None => std::env::current_dir().map_err(|e| e.to_string())?.to_string_lossy().into_owned(),
     };
-    let wid = tmux::run(&[
+    // Build at the size the window will actually be, so nothing has to resize
+    // later: an attached client's size if there is one, otherwise this
+    // terminal's, since the client about to attach is almost always this one.
+    let (w, h) = tmux::client_size()
+        .or_else(|| crossterm::terminal::size().ok().filter(|(w, _)| *w > 1))
+        .unwrap_or((220, 60));
+    let first: Vec<String> = [
         "new-session", "-d", "-s", &name, "-c", &path, "-n", &basename(&path),
-        "-x", "220", "-y", "60", "-P", "-F", "#{window_id}",
-    ])?;
+        "-x", &w.to_string(), "-y", &h.to_string(),
+    ].iter().map(|s| s.to_string()).collect();
+    build_window(cfg, &first, &path, None, &[])?;
     tmux::run(&["set-option", "-t", &format!("{name}:"), "@flokr_path", &path])?;
     tmux::run(&["set-option", "-t", &format!("{name}:"), "@flokr_label", &label])?;
     paint_logo(&cfg.theme, None);
-    add_sidebar(cfg, &wid, &path)?;
     Ok(name)
 }
 
-pub fn add_sidebar(cfg: &Config, window_id: &str, path: &str) -> Result<(), String> {
-    let w = cfg.sidebar_width.to_string();
-    let cmd = format!("{} _sidebar", shell_quote(&exe()));
-    let sid = tmux::run(&[
-        "split-window", "-hbf", "-l", &w, "-t", window_id, "-c", path, "-P", "-F", "#{pane_id}", &cmd,
-    ])?;
+/// Build a window as sidebar plus one main pane, in that order.
+///
+/// The main pane is born at its final width. Creating it first and splitting a
+/// sidebar off afterwards resizes it, and a shell redraws its prompt on every
+/// resize, which is what left three stacked prompts on a fresh space.
+/// `first` is the argv that creates the window itself (a session or a tab).
+fn build_window(cfg: &Config, first: &[String], path: &str, cmd: Option<&str>, env: &[String])
+    -> Result<(String, String), String>
+{
+    let sidebar = format!("{} _sidebar", shell_quote(&exe()));
+    let mut args: Vec<String> = first.to_vec();
+    args.extend(["-P".into(), "-F".into(), "#{window_id}\t#{pane_id}\t#{window_width}".into(), sidebar]);
+    let out = tmux::run(&args)?;
+    let f: Vec<&str> = out.split('\t').collect();
+    let (wid, sid) = (f[0].to_string(), f[1].to_string());
     tmux::set_pane_opt(&sid, "@flokr_sidebar", "1");
-    let _ = tmux::run(&["last-pane", "-t", window_id]);
-    Ok(())
+
+    // Size the main pane so the sidebar lands on its configured width.
+    let total: u16 = f.get(2).and_then(|w| w.parse().ok()).unwrap_or(200);
+    let main_w = total.saturating_sub(cfg.sidebar_width + 1).max(20);
+    let mut args: Vec<String> = vec![
+        "split-window".into(), "-h".into(), "-l".into(), main_w.to_string(),
+        "-t".into(), sid.clone(), "-c".into(), path.into(),
+        "-P".into(), "-F".into(), "#{pane_id}".into(),
+    ];
+    for e in env {
+        args.push("-e".into());
+        args.push(e.clone());
+    }
+    if let Some(c) = cmd {
+        args.push(c.to_string());
+    }
+    let main = tmux::run(&args)?;
+    Ok((wid, main))
 }
 
 fn shell_quote(s: &str) -> String {
@@ -448,12 +493,11 @@ pub fn tab_new(cfg: &Config, target: Option<&str>, path: Option<&str>) -> Result
         Some(x) => abs_path(x)?,
         None => if session_path.is_empty() { p.path.clone() } else { session_path },
     };
-    let out = tmux::run(&[
+    let first: Vec<String> = [
         "new-window", "-a", "-t", &format!("{}:", p.session), "-c", &path, "-n", &basename(&path),
-        "-P", "-F", "#{window_id}",
-    ])?;
-    add_sidebar(cfg, &out, &path)?;
-    Ok(out)
+    ].iter().map(|s| s.to_string()).collect();
+    let (wid, _) = build_window(cfg, &first, &path, None, &[])?;
+    Ok(wid)
 }
 
 // ── agents ───────────────────────────────────────────────────────────
@@ -487,30 +531,59 @@ pub fn agent_new(
         }
     };
 
-    let mut args: Vec<String> = vec![];
-    if tab {
-        args.extend(["new-window", "-a", "-t", &format!("{}:", p.session), "-n", &name].map(String::from));
+    let env: Vec<String> = agent
+        .env
+        .iter()
+        .map(|(k, v)| format!("{k}={}", config::expand_env(v)))
+        .collect();
+
+    // A fresh space or tab holds one idle shell. Take that pane over rather
+    // than splitting beside it, which would leave a dead terminal behind.
+    let panes = tmux::panes();
+    let idle_shell = (!tab)
+        .then(|| {
+            let mut in_win = panes.iter().filter(|x| x.window_id == p.window_id && !x.sidebar);
+            let only = in_win.next().filter(|_| in_win.next().is_none())?;
+            status::kind(only).is_none().then(|| only.pane_id.clone())
+        })
+        .flatten();
+
+    let pid = if let Some(pid) = idle_shell {
+        let mut args: Vec<String> = vec![
+            "respawn-pane".into(), "-k".into(), "-t".into(), pid.clone(), "-c".into(), path.clone(),
+        ];
+        for e in &env {
+            args.push("-e".into());
+            args.push(e.clone());
+        }
+        args.push(agent.cmd.clone());
+        tmux::run(&args)?;
+        pid
+    } else if tab {
+        let first: Vec<String> = ["new-window", "-a", "-t", &format!("{}:", p.session), "-n", &name]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let (_, pid) = build_window(cfg, &first, &path, Some(&agent.cmd), &env)?;
+        let _ = tmux::run(&["select-pane", "-t", &pid]);
+        pid
     } else {
         let main = resolve_main(Some(&p.pane_id))?;
         let dir = if main.width >= 140 { "-h" } else { "-v" };
-        args.extend(["split-window", dir, "-t", &main.pane_id].map(String::from));
-    }
-    args.extend(["-c", &path, "-P", "-F", "#{pane_id}\t#{window_id}"].map(String::from));
-    for (k, v) in &agent.env {
-        args.push("-e".into());
-        args.push(format!("{k}={}", config::expand_env(v)));
-    }
-    let out = tmux::run(&args)?;
-    let (pid, wid) = out.split_once('\t').ok_or("tmux gave no pane id")?;
-    tmux::set_pane_opt(pid, "@flokr_name", &name);
-    tmux::set_pane_opt(pid, "@flokr_agent", &kind);
-    if tab {
-        add_sidebar(cfg, wid, &path)?;
-        let _ = tmux::run(&["select-pane", "-t", pid]);
-    }
-    tmux::run(&["send-keys", "-t", pid, "-l", &agent.cmd])?;
-    tmux::run(&["send-keys", "-t", pid, "Enter"])?;
-    Ok(pid.to_string())
+        let mut args: Vec<String> = vec![
+            "split-window".into(), dir.into(), "-t".into(), main.pane_id.clone(),
+            "-c".into(), path.clone(), "-P".into(), "-F".into(), "#{pane_id}".into(),
+        ];
+        for e in &env {
+            args.push("-e".into());
+            args.push(e.clone());
+        }
+        args.push(agent.cmd.clone());
+        tmux::run(&args)?
+    };
+    tmux::set_pane_opt(&pid, "@flokr_name", &name);
+    tmux::set_pane_opt(&pid, "@flokr_agent", &kind);
+    return Ok(pid);
 }
 
 pub fn display_name(p: &Pane, sessions: &[tmux::Session]) -> String {

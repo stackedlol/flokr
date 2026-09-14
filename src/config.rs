@@ -29,7 +29,7 @@ pub struct Theme {
     pub dim: String,      // slate: secondary text
     pub line: String,     // rules in the sidebar
     pub faint: String,    // unfocused tab outlines
-    pub panel: String,    // background behind the sidebar and the bar
+    pub panel: String,    // behind the sidebar and the bar; empty = transparent
     pub sel: String,      // selected row background
     pub tab: String,      // inactive tab block
     pub border: String,   // pane border
@@ -51,7 +51,7 @@ impl Default for Theme {
             dim: "#8d8b96".into(),
             line: "#f4f2f5".into(),
             faint: "#5f5d66".into(),
-            panel: "#1e1b24".into(),
+            panel: String::new(),
             sel: "#332f3b".into(),
             tab: "#2a2730".into(),
             border: "#f4f2f5".into(),
@@ -65,11 +65,6 @@ impl Default for Theme {
     }
 }
 
-/// The brand mark: a block-grid F in hamr's idiom, two-cell strokes on a
-/// six-row pixel grid folded into three text rows with half blocks. The shaft
-/// runs up past the top bar, the way hamr's left pillar rises above its bar.
-pub const MARK: [&str; 3] = ["\u{2588}\u{2584}\u{2584}\u{2584}\u{2584}", "\u{2588}\u{2584}\u{2584}  ", "\u{2588}    "];
-
 /// `flokr` set in Snell Roundhand Black and resolved onto braille cells, the
 /// same treatment (and the same face) as the `hamr` wordmark in the pi vault's
 /// header extension. Each cell carries its own 2x4 grid of dots, so this holds
@@ -77,16 +72,23 @@ pub const MARK: [&str; 3] = ["\u{2588}\u{2584}\u{2584}\u{2584}\u{2584}", "\u{258
 /// script keeps its natural joins. Regenerate with tools/braille.py.
 pub const WORDMARK: [&str; 3] = ["\u{2800}\u{28a0}\u{2876}\u{288b}\u{28ff}\u{280b}\u{2800}\u{2800}\u{2800}\u{2880}\u{28fc}\u{280f}\u{2800}\u{2800}\u{2800}\u{2800}", "\u{28f0}\u{287f}\u{28b3}\u{287f}\u{28a1}\u{2876}\u{2892}\u{28e6}\u{28c0}\u{28fe}\u{28d7}\u{28f6}\u{2886}\u{28f6}\u{28b6}\u{28f6}", "\u{285f}\u{2801}\u{283f}\u{2815}\u{283b}\u{2827}\u{281e}\u{2823}\u{283f}\u{2803}\u{283f}\u{2807}\u{283e}\u{2803}\u{2800}\u{2800}"];
 
-/// Columns between the mark and the wordmark.
-pub const LOCKUP_GAP: usize = 1;
-
-/// Mark and wordmark as one piece of art, so the gradient runs across both.
 pub fn lockup(y: usize) -> String {
-    format!("{}{}{}", MARK[y], " ".repeat(LOCKUP_GAP), WORDMARK[y])
+    WORDMARK[y].to_string()
 }
 
 pub fn lockup_width() -> usize {
-    MARK[0].chars().count() + LOCKUP_GAP + WORDMARK[0].chars().count()
+    WORDMARK[0].chars().count()
+}
+
+pub fn lockup_rows() -> usize {
+    WORDMARK.len()
+}
+
+impl Theme {
+    /// The chrome background as tmux spells it: `default` keeps it transparent.
+    pub fn panel_bg(&self) -> &str {
+        if self.panel.is_empty() { "default" } else { &self.panel }
+    }
 }
 
 /// A highlight band travelling the diagonal, in gradient-t units.
@@ -128,7 +130,7 @@ pub fn logo_color(t: &Theme, x: usize, y: usize, shine: Option<&Shine>) -> Strin
         return t.accent.clone();
     }
     let w = (lockup_width() - 1).max(1) as f32;
-    let h = (MARK.len() - 1).max(1) as f32;
+    let h = (lockup_rows() - 1).max(1) as f32;
     let d = ((x as f32 / w + y as f32 / h) / 2.0).clamp(0.0, 1.0);
     let (mut r, mut g, mut b) = if stops.len() == 1 {
         let (r, g, b) = stops[0];
@@ -208,6 +210,7 @@ cmd = "codehamr"
 
 # Colors (hex), defaulting to the `pastel` theme from the life-os pi vault.
 # [theme]
+# panel  = "#1e1b24"                              # solid backing for the chrome
 # accent = "#f2a8c4"                              # active tab, selected row
 # logo   = ["#f2a8c4", "#c5b6e3", "#a6d8b0"]      # gradient across the F mark
 

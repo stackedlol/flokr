@@ -101,7 +101,8 @@ impl Sort {
 
 struct Palette {
     ink: Color,
-    panel: Color,
+    /// None when the chrome is left transparent.
+    panel: Option<Color>,
     edge: Color,
     text: Color,
     accent: Color,
@@ -114,11 +115,19 @@ struct Palette {
 }
 
 impl Palette {
+    /// The base style for a pane region: a backing colour, or nothing at all.
+    fn base(&self) -> Style {
+        match self.panel {
+            Some(c) => Style::default().bg(c),
+            None => Style::default(),
+        }
+    }
+
     fn new(t: &config::Theme) -> Palette {
         let c = |h: &str| { let (r, g, b) = config::rgb(h); Color::Rgb(r, g, b) };
         Palette {
             ink: c(&t.ink),
-            panel: c(&t.panel),
+            panel: (!t.panel.is_empty()).then(|| c(&t.panel)),
             edge: c(&t.border_active),
             text: c(&t.text),
             accent: c(&t.accent),
@@ -706,7 +715,7 @@ impl App {
         };
 
         out.truncate(last as usize);
-        let base = Style::default().bg(p.panel);
+        let base = p.base();
         f.render_widget(Paragraph::new(out).style(base), Rect { x: area.x, y: area.y, width: area.width, height: last });
         f.render_widget(Paragraph::new(bottom).style(base), Rect { x: area.x, y: area.y + last, width: area.width, height: 1 });
 
@@ -753,7 +762,7 @@ impl App {
         lines.push(Line::from(Span::styled(format!("└{}┘", "─".repeat(inner_w)), edge)));
         lines.truncate(bh as usize);
         f.render_widget(ratatui::widgets::Clear, rect);
-        f.render_widget(Paragraph::new(lines).style(Style::default().bg(p.panel)), rect);
+        f.render_widget(Paragraph::new(lines).style(p.base()), rect);
     }
 
     /// Collapsed: just the status dots, spaces over agents, and a » to reopen.
@@ -771,11 +780,11 @@ impl App {
         lines.extend(self.agents.iter().map(|a| dot(Some(a.status))));
         let h = area.height.saturating_sub(1);
         f.render_widget(
-            Paragraph::new(lines.into_iter().take(h as usize).collect::<Vec<_>>()).style(Style::default().bg(p.panel)),
+            Paragraph::new(lines.into_iter().take(h as usize).collect::<Vec<_>>()).style(p.base()),
             Rect { x: area.x, y: area.y, width: area.width, height: h },
         );
         f.render_widget(
-            Paragraph::new(Line::from(Span::styled(" »", Style::default().fg(p.dim)))).style(Style::default().bg(p.panel)),
+            Paragraph::new(Line::from(Span::styled(" »", Style::default().fg(p.dim)))).style(p.base()),
             Rect { x: area.x, y: area.y + h, width: area.width, height: 1 },
         );
     }

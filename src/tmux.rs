@@ -77,6 +77,7 @@ pub struct Pane {
     pub agent: String,  // @flokr_agent
     pub sidebar: bool,  // @flokr_sidebar
     pub done: bool,     // @flokr_done
+    pub tidied: bool,   // @flokr_tidied
 }
 
 impl Pane {
@@ -110,14 +111,14 @@ pub fn panes() -> Vec<Pane> {
     let fmt = [
         "#{session_name}", "#{session_attached}", "#{window_id}", "#{window_index}", "#{window_active}", "#{window_name}",
         "#{pane_id}", "#{pane_active}", "#{pane_current_command}", "#{pane_current_path}", "#{pane_title}",
-        "#{pane_width}", "#{pane_height}", "#{@flokr_name}", "#{@flokr_agent}", "#{@flokr_sidebar}", "#{@flokr_done}",
+        "#{pane_width}", "#{pane_height}", "#{@flokr_name}", "#{@flokr_agent}", "#{@flokr_sidebar}", "#{@flokr_done}", "#{@flokr_tidied}",
     ]
     .join("\t");
     let Ok(out) = run(&["list-panes", "-a", "-F", &fmt]) else { return vec![] };
     out.lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split(SEP).collect();
-            if f.len() < 17 { return None; }
+            if f.len() < 18 { return None; }
             Some(Pane {
                 session: f[0].to_string(),
                 attached: f[1] != "0",
@@ -136,6 +137,7 @@ pub fn panes() -> Vec<Pane> {
                 agent: f[14].to_string(),
                 sidebar: !f[15].is_empty(),
                 done: !f[16].is_empty(),
+                tidied: !f[17].is_empty(),
             })
         })
         .collect()
@@ -152,6 +154,13 @@ pub fn set_pane_opt(pane_id: &str, key: &str, val: &str) {
 
 pub fn unset_pane_opt(pane_id: &str, key: &str) {
     let _ = run(&["set-option", "-p", "-u", "-t", pane_id, key]);
+}
+
+/// The size of an attached client, if one is already watching.
+pub fn client_size() -> Option<(u16, u16)> {
+    let out = run(&["display-message", "-p", "#{client_width}\t#{client_height}"]).ok()?;
+    let (w, h) = out.split_once('\t')?;
+    Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
 }
 
 /// The pane this process (or its caller) lives in, if any.
