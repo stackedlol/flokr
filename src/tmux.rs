@@ -76,6 +76,7 @@ pub struct Pane {
     pub name: String,   // @flokr_name
     pub agent: String,  // @flokr_agent
     pub sidebar: bool,  // @flokr_sidebar
+    pub dagr: bool,     // @flokr_dagr
     pub done: bool,     // @flokr_done
     pub tidied: bool,   // @flokr_tidied
 }
@@ -111,14 +112,14 @@ pub fn panes() -> Vec<Pane> {
     let fmt = [
         "#{session_name}", "#{session_attached}", "#{window_id}", "#{window_index}", "#{window_active}", "#{window_name}",
         "#{pane_id}", "#{pane_active}", "#{pane_current_command}", "#{pane_current_path}", "#{pane_title}",
-        "#{pane_width}", "#{pane_height}", "#{@flokr_name}", "#{@flokr_agent}", "#{@flokr_sidebar}", "#{@flokr_done}", "#{@flokr_tidied}",
+        "#{pane_width}", "#{pane_height}", "#{@flokr_name}", "#{@flokr_agent}", "#{@flokr_sidebar}", "#{@flokr_done}", "#{@flokr_tidied}", "#{@flokr_dagr}",
     ]
     .join("\t");
     let Ok(out) = run(&["list-panes", "-a", "-F", &fmt]) else { return vec![] };
     out.lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split(SEP).collect();
-            if f.len() < 18 { return None; }
+            if f.len() < 19 { return None; }
             Some(Pane {
                 session: f[0].to_string(),
                 attached: f[1] != "0",
@@ -138,6 +139,7 @@ pub fn panes() -> Vec<Pane> {
                 sidebar: !f[15].is_empty(),
                 done: !f[16].is_empty(),
                 tidied: !f[17].is_empty(),
+                dagr: !f[18].is_empty(),
             })
         })
         .collect()

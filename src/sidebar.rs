@@ -1,17 +1,22 @@
 //! The sidebar TUI. One instance runs in the left pane of every tab.
 //!
-//! Layout follows herdr's client sidebar: a `spaces` section over an `agents`
-//! section, split by a rule. Space rows are `icon workspace` / `branch`; agent
-//! rows are `icon workspace · tab` / `agent`. Tokens join with " · ", except
-//! after the state icon, which is followed by a single space.
+//! A `spaces` section over an `agents` section, split by a rule. Space rows are
+//! `icon workspace` / `branch`.
+//!
+//! The agents section is herdr-icon-agent-ui's tree: `space` → `tab` → agent,
+//! one line per agent reading `logo state task`. The logo is the harness mark
+//! in one faded white; the state glyph is the only coloured thing on the row —
+//! an orbiting square while working, a held `✓` when work finished out of
+//! sight, an LED otherwise.
 
 use crate::cli;
 use crate::config::{self, Config};
+use crate::icons::{self, Mode};
 use crate::status::{self, Status};
 use crate::tmux::{self, Pane};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::prelude::*;
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -30,11 +35,21 @@ struct AgentRow {
     status: Status,
     space: String,
     tab: String,
+    /// What this agent is actually working on, in its own words where it says so.
+    task: String,
+}
+
+/// One drawn line of the agents tree. Only `Agent` rows are selectable.
+enum Node {
+    Group { label: String, here: bool },
+    Tab { label: String, here: bool },
+    Agent { row: usize, indent: usize },
 }
 
 enum Prompt {
     Agent { tab: bool },
     Space,
+    Tab,
 }
 
 /// What the `new` and `menu` buttons open, and the keys overlay.
@@ -52,6 +67,8 @@ enum Act {
     Agent { tab: bool },
     Tab,
     Space,
+    Rename,
+    Dagr,
     Settings,
     Keys,
     Reload,
@@ -65,7 +82,9 @@ const NEW_ITEMS: [(&str, Act); 4] = [
     ("space", Act::Space),
 ];
 
-const MENU_ITEMS: [(&str, Act); 4] = [
+const MENU_ITEMS: [(&str, Act); 6] = [
+    ("rename tab", Act::Rename),
+    ("dagr", Act::Dagr),
     ("settings", Act::Settings),
     ("keybinds", Act::Keys),
     ("reload config", Act::Reload),
@@ -82,6 +101,29 @@ impl Overlay {
     }
 }
 
+/// The pane, split into the regions draw and click both work from.
+#[derive(Clone, Copy)]
+struct Areas {
+    spaces: Rect,
+    footer: Rect,
+    rule: Rect,
+    agents: Rect,
+    bottom: Rect,
+}
+
+impl Areas {
+    /// The rows of a section that hold its list, below its two-line header.
+    fn body(r: Rect) -> Rect {
+        Rect { y: r.y + SECTION_TOP, height: r.height.saturating_sub(SECTION_TOP), ..r }
+    }
+}
+
+/// Which body line of `section` a click landed on, if it landed in one.
+fn body_index(section: Rect, row: u16, top: u16) -> Option<usize> {
+    let first = section.y + top;
+    (row >= first && row < section.y + section.height).then(|| (row - first) as usize)
+}
+
 struct Palette {
     ink: Color,
     /// None when the chrome is left transparent.
@@ -95,6 +137,8 @@ struct Palette {
     blocked: Color,
     done: Color,
     idle: Color,
+    /// The one faded white every agent logo is drawn in.
+    icon: Color,
 }
 
 impl Palette {
@@ -120,6 +164,7 @@ impl Palette {
             blocked: c(&t.blocked),
             done: c(&t.done),
             idle: c(&t.idle),
+            icon: c(&t.icon),
         }
     }
 
@@ -133,21 +178,24 @@ impl Palette {
         }
     }
 
-    /// herdr's dot set: filled for working/blocked/done, ring for idle, middot otherwise.
-    fn glyph(st: Option<Status>) -> &'static str {
+    /// herdr-icon-agent-ui's state set: an orbiting square node while working,
+    /// a held check when work finished out of sight, an LED otherwise. `ms` is
+    /// wall-clock, so every sidebar on the server shows the same frame.
+    fn glyph(st: Option<Status>, ms: Option<u128>) -> &'static str {
         match st {
-            Some(Status::Working) | Some(Status::Blocked) | Some(Status::Done) => "●",
-            Some(Status::Idle) => "○",
-            _ => "·",
+            Some(Status::Working) => match ms {
+                Some(ms) => icons::orbit_frame(ms),
+                None => icons::ORBIT[0],
+            },
+            Some(Status::Done) => icons::DONE,
+            Some(Status::Blocked) | Some(Status::Idle) => icons::LED,
+            _ => icons::QUIET,
         }
     }
 }
 
-/// The spaces section opens with its name and a blank line; the full-width rule
-/// the status bar ends with already divides it from the tabs.
-const SPACES_TOP: u16 = 2;
-/// The agents section has to draw its own rule, then its name and a blank line.
-const AGENTS_TOP: u16 = 3;
+/// Each section opens with its name and a blank line before its rows.
+const SECTION_TOP: u16 = 2;
 const COLLAPSED_W: u16 = 4;
 /// Repaint cadence for the mark. Slow: this runs for the whole session.
 const TICK_MS: u64 = 100;
@@ -170,9 +218,10 @@ struct App {
     overlay: Overlay,
     over_sel: usize,
     collapsed: bool,
-    /// True when this sidebar is the one on screen, so it drives the mark.
-    drives: bool,
-    frame: Option<u128>,
+    /// Font or text logos, resolved once at startup.
+    icons: Mode,
+    /// The agents tree, flattened to one node per drawn line.
+    tree: Vec<Node>,
     last_resize: Instant,
     lonely: u8,
 }
@@ -188,13 +237,12 @@ impl App {
         if let Some(me) = panes.iter().find(|p| p.pane_id == self.me) {
             self.my_window = me.window_id.clone();
             self.my_session = me.session.clone();
-            self.drives = me.viewed();
         }
         self.self_heal(&sessions, &panes);
 
         let now = Instant::now();
         let mut agents: Vec<AgentRow> = vec![];
-        for p in panes.iter().filter(|p| !p.sidebar) {
+        for p in panes.iter().filter(|p| !p.sidebar && !p.dagr) {
             let Some(kind) = status::kind(p) else { continue };
             let screen = tmux::screen(&p.pane_id);
             let h = status::hash(&screen);
@@ -220,6 +268,7 @@ impl App {
             agents.push(AgentRow {
                 space: sessions.iter().find(|s| s.name == p.session).map_or_else(|| p.session.clone(), |s| s.label.clone()),
                 tab: agent_tab(p),
+                task: task_label(p, &kind, &agent_tab(p)),
                 kind,
                 status: st,
                 pane: p.clone(),
@@ -241,6 +290,37 @@ impl App {
         if self.rows() > 0 && self.sel >= self.rows() {
             self.sel = self.rows() - 1;
         }
+        self.tree = self.build_tree();
+    }
+
+    /// The agents tree, minimal: one line per agent, and a header only where it
+    /// says something. A space header appears when more than one space has
+    /// agents in it; a tab header only when a tab holds more than one, since a
+    /// header over a single agent is just the agent's own line written twice.
+    fn build_tree(&self) -> Vec<Node> {
+        let spaces: Vec<&String> = uniq(self.agents.iter().map(|a| &a.space));
+        let show_space = spaces.len() > 1;
+        let mut out: Vec<Node> = vec![];
+        let (mut space, mut tab) = (String::new(), String::new());
+        for (i, a) in self.agents.iter().enumerate() {
+            if show_space && a.space != space {
+                out.push(Node::Group { label: a.space.clone(), here: a.pane.session == self.my_session });
+                space = a.space.clone();
+                tab = String::new();
+            }
+            let crowded = self.agents.iter().filter(|b| b.pane.window_id == a.pane.window_id).count() > 1;
+            if crowded && a.tab != tab {
+                out.push(Node::Tab { label: a.tab.clone(), here: a.pane.window_id == self.my_window });
+                tab = a.tab.clone();
+            }
+            out.push(Node::Agent { row: i, indent: show_space as usize + crowded as usize });
+        }
+        out
+    }
+
+    /// Which drawn line an agent sits on, for scrolling and selection.
+    fn agent_line(&self, i: usize) -> usize {
+        self.tree.iter().position(|n| matches!(n, Node::Agent { row, .. } if *row == i)).unwrap_or(0)
     }
 
     /// A tab whose only pane is the sidebar is useless: close it, or give it a shell.
@@ -262,30 +342,6 @@ impl App {
             let _ = tmux::run(&args);
             let _ = tmux::run(&["resize-pane", "-t", &self.me, "-x", &self.width().to_string()]);
         }
-    }
-
-    /// Sweep the highlight across the mark. Only the sidebar that is on screen
-    /// paints, and only when the frame actually changes, so a resting mark
-    /// costs nothing. The clock is wall time, so every client agrees on a frame.
-    fn animate(&mut self) {
-        if !self.cfg.animate || !self.drives {
-            return;
-        }
-        let ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let shine = config::shimmer(ms);
-        // One id per painted frame; every resting tick shares the same id.
-        let id = match &shine {
-            Some(_) => ms / u128::from(TICK_MS),
-            None => u128::MAX,
-        };
-        if self.frame == Some(id) {
-            return;
-        }
-        self.frame = Some(id);
-        cli::paint_logo(&self.cfg.theme, shine.as_ref());
     }
 
     fn width(&self) -> u16 {
@@ -354,6 +410,7 @@ impl App {
                         format!("started {}", words.first().unwrap_or(&"agent"))
                     })
             }
+            Prompt::Tab => cli::tab_rename(Some(&self.me), &buf).map(|n| format!("tab {n}")),
             Prompt::Space => match words.first() {
                 None => Err("space needs a name".into()),
                 Some(n) => cli::space_new(&self.cfg, n, words.get(1).copied()).and_then(|name| {
@@ -397,9 +454,25 @@ impl App {
         self.refresh();
     }
 
+    /// Name the tab this sidebar lives in, pre-filled with its current name.
+    fn ask_tab_name(&mut self) {
+        let here = tmux::run(&["display-message", "-p", "-t", &self.my_window, "#{window_name}"])
+            .unwrap_or_default();
+        self.prompt = Some((Prompt::Tab, "tab name:".into(), here.trim().to_string()));
+    }
+
     fn ask_agent(&mut self, tab: bool) {
         let label = if tab { "agent in new tab: name [type]" } else { "agent: name [type]" };
         self.prompt = Some((Prompt::Agent { tab }, label.into(), String::new()));
+    }
+
+    fn new_tab(&mut self) {
+        let t = self.target_pane();
+        match cli::tab_new(&self.cfg, t.as_deref(), None, None) {
+            Ok(_) => self.say("new tab"),
+            Err(e) => self.say(format!("error: {e}")),
+        }
+        self.refresh();
     }
 
     /// Open a space on the selected agent's directory, or this pane's.
@@ -419,14 +492,13 @@ impl App {
         self.overlay = Overlay::None;
         match a {
             Act::Agent { tab } => self.new_agent(tab),
-            Act::Tab => {
-                let t = self.target_pane();
-                match cli::tab_new(&self.cfg, t.as_deref(), None) {
-                    Ok(_) => self.say("new tab"),
-                    Err(e) => self.say(format!("error: {e}")),
-                }
-            }
+            Act::Tab => self.new_tab(),
             Act::Space => self.new_space(),
+            Act::Rename => self.ask_tab_name(),
+            Act::Dagr => match cli::dagr_open(&self.my_window) {
+                Ok(_) => self.say("dagr"),
+                Err(e) => self.say(format!("error: {e}")),
+            },
             Act::Settings => {
                 let editor = std::env::var("VISUAL").or_else(|_| std::env::var("EDITOR")).unwrap_or_else(|_| "vi".into());
                 let cmd = format!("{editor} {}", config::path().display());
@@ -504,13 +576,13 @@ impl App {
             KeyCode::Char('A') => self.ask_agent(true),
             KeyCode::Char('s') => self.new_space(),
             KeyCode::Char('S') => self.prompt = Some((Prompt::Space, "space: name [path]".into(), String::new())),
-            KeyCode::Char('t') => {
-                let t = self.target_pane();
-                match cli::tab_new(&self.cfg, t.as_deref(), None) {
-                    Ok(_) => self.say("new tab"),
-                    Err(e) => self.say(format!("error: {e}")),
-                }
-            }
+            KeyCode::Char('t') => self.new_tab(),
+            KeyCode::Char('T') => self.ask_tab_name(),
+            KeyCode::Char('R') => self.ask_tab_name(),
+            KeyCode::Char('d') => match cli::dagr_open(&self.my_window) {
+                Ok(_) => self.say("dagr"),
+                Err(e) => self.say(format!("error: {e}")),
+            },
             KeyCode::Char('x') => self.kill_selected(),
             KeyCode::Char('r') => self.refresh(),
             KeyCode::Char('?') => self.open(Overlay::Keys),
@@ -523,11 +595,23 @@ impl App {
         true
     }
 
-    /// Vertical geometry, derived once so draw and click agree:
-    /// (height of the spaces section, y of the rule, y of the bottom line).
-    fn geom(&self, h: u16) -> (u16, u16, u16) {
-        let spaces_h = (h / 2).max(SPACES_TOP + 1).min(h.saturating_sub(AGENTS_TOP + 2));
-        (spaces_h, spaces_h, h.saturating_sub(1))
+    /// Vertical geometry, as one Layout so draw and click cannot disagree.
+    ///
+    /// Spaces take only the rows they have — a handful of projects should not
+    /// hold half the pane open over nothing — and agents take everything left.
+    /// Half the pane is the ceiling, so a long list of spaces still leaves the
+    /// agents somewhere to go.
+    fn geom(area: Rect, spaces: usize) -> Areas {
+        let want = SECTION_TOP + (spaces as u16 * 2);
+        let [spaces, footer, rule, agents, bottom] = Layout::vertical([
+            Constraint::Length(want.clamp(SECTION_TOP, area.height / 2)),
+            Constraint::Length(1), // new / menu
+            Constraint::Length(1), // the rule between the sections
+            Constraint::Fill(1),   // "agents" + the tree
+            Constraint::Length(1), // a message, and the « that collapses
+        ])
+        .areas(area);
+        Areas { spaces, footer, rule, agents, bottom }
     }
 
     fn click(&mut self, col: u16, row: u16, w: u16, h: u16) {
@@ -535,45 +619,44 @@ impl App {
             self.set_collapsed(false);
             return;
         }
-        let (spaces_h, divider_y, last) = self.geom(h);
+        let a = App::geom(Rect { x: 0, y: 0, width: w, height: h }, self.spaces.len());
 
         // A popup swallows the click: pick the row under it, or dismiss.
         if self.overlay != Overlay::None {
             let items = self.overlay.items();
             let bh = (items.len().max(HELP.len().min(h as usize)) + 2) as u16;
-            let top = spaces_h.saturating_sub(1 + bh);
+            let top = a.footer.y.saturating_sub(bh);
             let i = row.checked_sub(top + 1).map(usize::from);
             match i.filter(|i| *i < items.len()) {
-                Some(i) => { let a = items[i].1; self.act(a); }
+                Some(i) => { let act = items[i].1; self.act(act); }
                 None => self.overlay = Overlay::None,
             }
             return;
         }
 
-        // "new" / "menu" footer of the spaces section
-        if row + 1 == spaces_h {
+        if row == a.footer.y {
             if col < 5 {
                 self.open(Overlay::New);
             } else if col + 6 >= w {
                 self.open(Overlay::Menu);
             }
-            return;
-        }
-        // "agents" header
-        if row == divider_y + 1 {
-            return;
-        }
-        if row == last {
-            if col + 3 >= w { self.set_collapsed(true) }
-            return;
-        }
-        // rows are two lines tall in both sections
-        if row >= SPACES_TOP && row + 1 < spaces_h {
-            let i = ((row - SPACES_TOP) / 2) as usize + self.space_scroll;
-            if i < self.spaces.len() { self.sel = i; self.go(); }
-        } else if row >= divider_y + AGENTS_TOP && row < last {
-            let i = ((row - divider_y - AGENTS_TOP) / 2) as usize + self.agent_scroll;
-            if i < self.agents.len() { self.sel = self.spaces.len() + i; self.go(); }
+        } else if row == a.bottom.y {
+            if col + 3 >= w {
+                self.set_collapsed(true);
+            }
+        } else if let Some(i) = body_index(a.spaces, row, SECTION_TOP) {
+            // Space rows are two lines tall; agent rows are one.
+            let i = i / 2 + self.space_scroll;
+            if i < self.spaces.len() {
+                self.sel = i;
+                self.go();
+            }
+        } else if let Some(i) = body_index(a.agents, row, SECTION_TOP) {
+            // The tree draws one line per node; only agent lines answer a click.
+            if let Some(Node::Agent { row, .. }) = self.tree.get(i + self.agent_scroll) {
+                self.sel = self.spaces.len() + row;
+                self.go();
+            }
         }
     }
 
@@ -605,20 +688,25 @@ impl App {
             ])
         };
 
-        let (spaces_h, divider_y, last) = self.geom(area.height);
-        let mut out: Vec<Line> = Vec::with_capacity(area.height as usize);
+        let a = App::geom(area, self.spaces.len());
+        let base = p.base();
+        // One wall clock per frame, so every glyph on screen is on the same beat.
+        let ms = self.cfg.animate.then(icons::now_ms);
+        let paint = |f: &mut Frame, rect: Rect, lines: Vec<Line<'static>>| {
+            f.render_widget(Paragraph::new(lines).style(base), rect);
+        };
 
         // ── spaces ──────────────────────────────────────────────────
-        out.push(Line::from(Span::styled(" spaces", head)));
-        out.push(Line::raw(""));
-        let body = spaces_h.saturating_sub(SPACES_TOP + 1) as usize / 2;
-        self.space_scroll = scroll_to(self.space_scroll, self.sel.min(self.spaces.len().saturating_sub(1)), body);
-        for (i, s) in self.spaces.iter().enumerate().skip(self.space_scroll).take(body) {
+        let body = Areas::body(a.spaces);
+        let rows = body.height as usize / 2;
+        self.space_scroll = scroll_to(self.space_scroll, self.sel.min(self.spaces.len().saturating_sub(1)), rows);
+        let mut out: Vec<Line> = vec![Line::from(Span::styled(" spaces", head)), Line::raw("")];
+        for (i, s) in self.spaces.iter().enumerate().skip(self.space_scroll).take(rows) {
             let on = i == self.sel;
             let name = Style::default().fg(if on { p.accent } else { p.text }).add_modifier(bold);
             out.push(Line::from(vec![
                 Span::styled(if on { "▌" } else { " " }, Style::default().fg(p.accent)),
-                Span::styled(Palette::glyph(s.agg), Style::default().fg(p.of(s.agg))),
+                Span::styled(Palette::glyph(s.agg, ms), Style::default().fg(p.of(s.agg))),
                 Span::raw(" "),
                 Span::styled(fit(&s.label, w.saturating_sub(4)), name),
             ]));
@@ -628,47 +716,73 @@ impl App {
                 Span::styled(fit(&s.branch, w.saturating_sub(4)), dim),
             ]));
         }
-        while (out.len() as u16) + 1 < spaces_h { out.push(Line::raw("")); }
-        out.push(split(" new", "menu ", dim, dim));
+        paint(f, a.spaces, out);
+        self.scrollbar(f, body, self.spaces.len(), self.space_scroll, rows);
 
-        // ── agents ──────────────────────────────────────────────────
-        out.push(Line::from(Span::styled("─".repeat(w), rule)));
-        out.push(Line::from(Span::styled(" agents", head)));
-        out.push(Line::raw(""));
-        let body = last.saturating_sub(divider_y + AGENTS_TOP) as usize / 2;
+        paint(f, a.footer, vec![split(" new", "menu ", dim, dim)]);
+        paint(f, a.rule, vec![Line::from(Span::styled("─".repeat(w), rule))]);
+
+        // ── agents: the space → tab → agent tree ────────────────────
+        let body = Areas::body(a.agents);
+        let rows = body.height as usize;
         let a_sel = self.sel.checked_sub(self.spaces.len());
-        self.agent_scroll = scroll_to(self.agent_scroll, a_sel.unwrap_or(0), body);
-        for (i, a) in self.agents.iter().enumerate().skip(self.agent_scroll).take(body) {
-            let on = a_sel == Some(i);
-            let here = a.pane.window_id == self.my_window;
-            let space = Style::default()
-                .fg(if on { p.accent } else { p.text })
-                .add_modifier(if here || on { bold } else { Modifier::empty() });
-            // `icon workspace · tab`, truncated as one string so the tail elides
-            let text = fit(&format!("{} · {}", a.space, a.tab), w.saturating_sub(4));
-            let mut spans = vec![
-                Span::styled(if on { "▌" } else { " " }, Style::default().fg(p.accent)),
-                Span::styled(Palette::glyph(Some(a.status)), Style::default().fg(p.of(Some(a.status)))),
-                Span::raw(" "),
-            ];
-            match text.split_once(" · ") {
-                Some((l, r)) => {
-                    spans.push(Span::styled(l.to_string(), space));
-                    spans.push(Span::styled(" · ", dim));
-                    spans.push(Span::styled(r.to_string(), dim));
+        let sel_line = a_sel.map(|i| self.agent_line(i)).unwrap_or(0);
+        self.agent_scroll = scroll_to(self.agent_scroll, sel_line, rows);
+        let icon = Style::default().fg(p.icon);
+        let mut out: Vec<Line> = vec![Line::from(Span::styled(" agents", head)), Line::raw("")];
+        for node in self.tree.iter().skip(self.agent_scroll).take(rows) {
+            out.push(match node {
+                Node::Group { label, here } => Line::from(vec![
+                    Span::raw(" "),
+                    Span::styled(
+                        fit(label, w.saturating_sub(1)),
+                        Style::default().fg(if *here { p.text } else { p.dim }).add_modifier(bold),
+                    ),
+                ]),
+                Node::Tab { label, here } => Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(
+                        fit(label, w.saturating_sub(2)),
+                        Style::default().fg(if *here { p.text } else { p.dim }),
+                    ),
+                ]),
+                // `▌ logo state task` on one line. The logo names the harness in
+                // one faded white; only the state glyph is allowed colour.
+                Node::Agent { row, indent } => {
+                    let ag = &self.agents[*row];
+                    let on = a_sel == Some(*row);
+                    let logo = icons::logo(&ag.kind, self.icons);
+                    let pad = " ".repeat(1 + indent);
+                    let mut used = 1 + pad.chars().count();
+                    let mut spans = vec![
+                        Span::styled(if on { "▌" } else { " " }, Style::default().fg(p.accent)),
+                        Span::raw(pad),
+                    ];
+                    if !logo.is_empty() {
+                        used += 2;
+                        spans.push(Span::styled(logo, icon));
+                        spans.push(Span::raw(" "));
+                    }
+                    used += 2;
+                    spans.push(Span::styled(
+                        Palette::glyph(Some(ag.status), ms),
+                        Style::default().fg(p.of(Some(ag.status))),
+                    ));
+                    spans.push(Span::raw(" "));
+                    spans.push(Span::styled(
+                        fit(&ag.task, w.saturating_sub(used)),
+                        Style::default()
+                            // An idle agent recedes; anything wanting eyes does not.
+                            .fg(if on { p.accent } else if ag.status == Status::Idle { p.dim } else { p.text }),
+                    ));
+                    Line::from(spans)
                 }
-                None => spans.push(Span::styled(text, space)),
-            }
-            out.push(Line::from(spans));
-            out.push(Line::from(vec![
-                Span::styled(if on { "▌" } else { " " }, Style::default().fg(p.accent)),
-                Span::raw("  "),
-                Span::styled(fit(&a.kind, w.saturating_sub(4)), dim),
-            ]));
+            });
         }
-        while (out.len() as u16) < last { out.push(Line::raw("")); }
+        paint(f, a.agents, out);
+        self.scrollbar(f, body, self.tree.len(), self.agent_scroll, rows);
 
-        // ── bottom line: prompt / message / hint, with « ─────────────
+        // ── bottom line: prompt / message, with « ───────────────────
         let bottom: Line = if let Some((_, label, buf)) = &self.prompt {
             Line::from(vec![
                 Span::styled(format!(" {label} "), Style::default().fg(p.accent).add_modifier(bold)),
@@ -676,26 +790,42 @@ impl App {
                 Span::styled("▏", Style::default().fg(p.accent)),
             ])
         } else {
+            // Nothing but what just happened. The keys live behind `?`.
             let text = match &self.msg {
                 Some((m, at)) if at.elapsed() < Duration::from_secs(4) => format!(" {m}"),
-                _ => " n new · t tab · ? keys".to_string(),
+                _ => String::new(),
             };
             split(&fit(&text, w.saturating_sub(3)), "« ", dim, dim)
         };
-
-        out.truncate(last as usize);
-        let base = p.base();
-        f.render_widget(Paragraph::new(out).style(base), Rect { x: area.x, y: area.y, width: area.width, height: last });
-        f.render_widget(Paragraph::new(bottom).style(base), Rect { x: area.x, y: area.y + last, width: area.width, height: 1 });
+        paint(f, a.bottom, vec![bottom]);
 
         if self.overlay != Overlay::None {
-            self.draw_overlay(f, area, spaces_h);
+            self.draw_overlay(f, area, a.footer.y);
         }
+    }
+
+    /// A hairline on the right edge of a section that has more than it can show.
+    /// Nothing is drawn when everything already fits.
+    fn scrollbar(&self, f: &mut Frame, body: Rect, total: usize, offset: usize, shown: usize) {
+        if total <= shown || body.height == 0 {
+            return;
+        }
+        let mut state = ScrollbarState::new(total.saturating_sub(shown)).position(offset);
+        f.render_stateful_widget(
+            Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                .begin_symbol(None)
+                .end_symbol(None)
+                .track_symbol(None)
+                .thumb_symbol("▏")
+                .thumb_style(Style::default().fg(self.pal.dim)),
+            body,
+            &mut state,
+        );
     }
 
     /// A bordered popup: the `new` and `menu` lists, or the keys reference.
     /// It sits just above the new/menu row it belongs to.
-    fn draw_overlay(&self, f: &mut Frame, area: Rect, spaces_h: u16) {
+    fn draw_overlay(&self, f: &mut Frame, area: Rect, footer_y: u16) {
         let p = &self.pal;
         let items = self.overlay.items();
         let labels: Vec<String> = if items.is_empty() {
@@ -707,7 +837,7 @@ impl App {
         let bw = (inner + 4).min(area.width as usize) as u16;
         let bh = (labels.len() + 2).min(area.height as usize) as u16;
         // above the new/menu row when it fits, otherwise pinned to the top
-        let y = area.y + spaces_h.saturating_sub(1 + bh).min(area.height - bh);
+        let y = footer_y.saturating_sub(bh).max(area.y).min(area.y + area.height - bh);
         let x = area.x + area.width.saturating_sub(bw);
         let rect = Rect { x, y, width: bw, height: bh };
 
@@ -737,10 +867,11 @@ impl App {
     /// Collapsed: just the status dots, spaces over agents, and a » to reopen.
     fn draw_collapsed(&self, f: &mut Frame, area: Rect) {
         let p = &self.pal;
-        let dot = |st: Option<Status>| {
+        let ms = self.cfg.animate.then(icons::now_ms);
+        let dot = move |st: Option<Status>| {
             Line::from(vec![
                 Span::raw(" "),
-                Span::styled(Palette::glyph(st), Style::default().fg(p.of(st))),
+                Span::styled(Palette::glyph(st, ms), Style::default().fg(p.of(st))),
             ])
         };
         let mut lines: Vec<Line> = vec![Line::raw("")];
@@ -759,14 +890,27 @@ impl App {
     }
 }
 
-const HELP: [&str; 23] = [
+const HELP: [&str; 26] = [
     " keys", "", " j/k   move", " enter go", " tab   main pane", " n     new agent",
-    " N     agent in new tab", " a/A   agent, named", " t     new tab", " s     new space",
-    " S     space, named", " +     new menu", " m     menu",
+    " N     agent in new tab", " a/A   agent, named", " t     new tab",
+    " T/R   name this tab", " s     new space",
+    " S     space, named", " d     dagr", " +     new menu", " m     menu",
     " x     close", " <     collapse", " q     detach", "",
-    " prefix ctrl+b then", " n/N/t/S same as above", " v/-   split shell",
+    " prefix ctrl+b then", " n/N/t/S same as above", " R     name this tab",
+    " v/-   split shell",
     " x/X   kill pane/tab", " h/j/k/l panes", " 1-9   tabs",
 ];
+
+/// The distinct values of an iterator, in the order they first appear.
+fn uniq<'a, I: Iterator<Item = &'a String>>(it: I) -> Vec<&'a String> {
+    let mut out: Vec<&String> = vec![];
+    for x in it {
+        if !out.contains(&x) {
+            out.push(x);
+        }
+    }
+    out
+}
 
 /// Keep `sel` inside a window of `body` rows starting at `scroll`.
 fn scroll_to(scroll: usize, sel: usize, body: usize) -> usize {
@@ -781,14 +925,80 @@ fn scroll_to(scroll: usize, sel: usize, body: usize) -> usize {
     }
 }
 
-/// herdr's `tab` token: the agent's flokr name, else its tmux window name.
+/// The tab an agent sits under: its tmux window name, which `automatic-rename
+/// off` keeps as whatever the user called it.
 fn agent_tab(p: &Pane) -> String {
-    if !p.name.is_empty() {
-        p.name.clone()
-    } else if !p.window_name.is_empty() {
+    if !p.window_name.is_empty() {
         p.window_name.clone()
     } else {
         cli::basename(&p.path)
+    }
+}
+
+/// Openers an agent echoes back that say nothing about the work.
+const VAGUE: [&str; 12] = [
+    "yes", "okay", "ok", "go ahead", "go on", "continue", "nice", "thank",
+    "where we at", "are you still", "how's it going", "how is it going",
+];
+
+fn vague(s: &str) -> bool {
+    let l = s.to_ascii_lowercase();
+    VAGUE.iter().any(|v| l == *v || l.starts_with(&format!("{v} ")))
+}
+
+/// A claude-style session name: `three-or-more-lowercase-words`. More durable
+/// than the prompt snippets an agent puts in its title while it works.
+fn session_name(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('-').collect();
+    parts.len() >= 3
+        && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
+}
+
+/// herdr-icon-agent-ui's task label: what this agent is on, in its own words.
+/// A name flokr was given wins; otherwise the terminal title, which is where
+/// every harness puts its session name or current prompt; otherwise the tab.
+pub fn task_label(p: &Pane, kind: &str, tab: &str) -> String {
+    if !p.name.is_empty() {
+        return p.name.replace('-', " ");
+    }
+    let parts: Vec<&str> = p.title.split(" | ").collect();
+    let cands: Vec<&str> = parts
+        .iter()
+        .map(|s| s.trim().trim_end_matches(['.', '\u{2026}', ' ']))
+        .filter(|s| !s.is_empty() && !s.starts_with(['[', '~', '/', '<']))
+        .filter(|s| s.chars().nth(1) != Some(':')) // a windows drive path
+        // A shell that has set no title leaves the host or `user@host` there.
+        // One word carrying a dot or an at-sign is an address, not a task.
+        .filter(|s| s.contains(' ') || (!s.contains('.') && !s.contains('@')))
+        .collect();
+    if let Some(first) = cands.first().filter(|c| session_name(c)) {
+        return capitalize(&first.replace('-', " "));
+    }
+    for text in cands.iter().rev() {
+        if !vague(text) && !text.eq_ignore_ascii_case(tab) {
+            return capitalize(&trim_politeness(text));
+        }
+    }
+    // The tab header a line above already says this much; the harness name is
+    // the one fact left, and it spells out what the logo can only gesture at.
+    kind.to_string()
+}
+
+fn trim_politeness(s: &str) -> String {
+    let l = s.to_ascii_lowercase();
+    for lead in ["can you please ", "could you please ", "would you please ", "can you ", "could you ", "would you "] {
+        if l.starts_with(lead) {
+            return s[lead.len()..].to_string();
+        }
+    }
+    s.to_string()
+}
+
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
     }
 }
 
@@ -797,6 +1007,7 @@ pub fn run(cfg: Config) -> Result<(), String> {
     let collapsed = tmux::run(&["display-message", "-p", "-t", &me, "#{@flokr_collapsed}"])
         .map(|s| s.trim() == "1")
         .unwrap_or(false);
+    let cfg_icons = cfg.icons.clone();
     let mut app = App {
         pal: Palette::new(&cfg.theme),
         cfg,
@@ -815,12 +1026,15 @@ pub fn run(cfg: Config) -> Result<(), String> {
         overlay: Overlay::None,
         over_sel: 0,
         collapsed,
-        drives: false,
-        frame: None,
+        icons: icons::mode(&cfg_icons),
+        tree: vec![],
         last_resize: Instant::now() - Duration::from_secs(5),
         lonely: 0,
     };
     app.refresh();
+    // Claim the configured width straight away, so a changed `sidebar_width`
+    // lands on every tab as its sidebar comes back rather than at the next resize.
+    let _ = tmux::run(&["resize-pane", "-t", &app.me, "-x", &app.width().to_string()]);
 
     let mut term = ratatui::init();
     let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
@@ -829,7 +1043,6 @@ pub fn run(cfg: Config) -> Result<(), String> {
         if let Err(e) = term.draw(|f| app.draw(f)) {
             break Err(e.to_string());
         }
-        app.animate();
         let poll = event::poll(Duration::from_millis(TICK_MS)).unwrap_or(false);
         if poll {
             match event::read() {
@@ -856,9 +1069,6 @@ pub fn run(cfg: Config) -> Result<(), String> {
             last = Instant::now();
         }
     };
-    if app.drives && app.cfg.animate {
-        cli::paint_logo(&app.cfg.theme, None);
-    }
     let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
     ratatui::restore();
     result

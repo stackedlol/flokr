@@ -12,20 +12,22 @@ flokr — ultra-minimal agent command center on tmux
   flokr [space]                      open (creates spaces from config on first run)
   flokr space new [name] [path]      new space (no name: this directory)
   flokr space ls | rm <name>
-  flokr tab new [path]               new project tab in the current space
+  flokr tab new [name] [path]        new project tab in the current space
+  flokr tab rename <name>            name the current tab
   flokr agent new [name] [-a type] [-c path] [--tab]
   flokr agent ls                     name  kind  status  space  tab  pane
   flokr agent wait <name> [--timeout secs]   block until not working
   flokr agent send <name> <text…>    type into an agent and press enter
   flokr agent read <name> [-n lines]
   flokr agent kill <name>
+  flokr dagr [run.json]              live DAG of a multi-agent run, in a pane
   flokr split -h|-v                  plain shell pane
   flokr focus                        toggle sidebar / main pane
   flokr config [reset]               show paths (reset rewrites tmux.conf)
 
   agent types come from ~/.config/flokr/config.toml (claude, deepseek, hamr, …)
   creating never prompts; the capital key is the one that asks for a name
-  in the TUI: prefix ctrl+b, then  n agent · N agent in tab · t tab · S space · q detach · ? keys
+  in the TUI: prefix ctrl+b, then  n agent · N agent in tab · t tab · R name tab · S space · q detach · ? keys
 ";
 
 pub struct Args {
@@ -74,6 +76,16 @@ pub fn run(argv: Vec<String>) -> Result<(), String> {
             Ok(())
         }
         "_sidebar" => { let cfg = ensure_setup()?; crate::sidebar::run(cfg) }
+        "_dagr" => {
+            let cfg = ensure_setup()?;
+            let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+            let path = crate::dagr::find(a.pos.get(1).map(String::as_str), &cwd)?;
+            crate::dagr::run(cfg, path)
+        }
+        "dagr" => {
+            ensure_setup()?;
+            dagr_pane(a.opts.get("-t").map(String::as_str), a.pos.get(1).map(String::as_str))
+        }
         "config" => config_cmd(sub),
         "open" => open(if sub.is_empty() { None } else { Some(sub) }),
         "space" => {
@@ -107,7 +119,20 @@ pub fn run(argv: Vec<String>) -> Result<(), String> {
             let cfg = ensure_setup()?;
             match sub {
                 "new" | "" => {
-                    let w = tab_new(&cfg, a.opts.get("-t").map(String::as_str), rest.first().map(String::as_str))?;
+                    // `name [path]` may arrive as one string from tmux command-prompt.
+                    let words: Vec<String> = rest.iter().flat_map(|s| s.split_whitespace().map(String::from)).collect();
+                    let w = tab_new(
+                        &cfg,
+                        a.opts.get("-t").map(String::as_str),
+                        words.first().map(String::as_str),
+                        words.get(1).map(String::as_str),
+                    )?;
+                    println!("{w}");
+                    Ok(())
+                }
+                "rename" | "name" => {
+                    let name = rest.join(" ");
+                    let w = tab_rename(a.opts.get("-t").map(String::as_str), &name)?;
                     println!("{w}");
                     Ok(())
                 }
@@ -205,37 +230,34 @@ pub fn ensure_setup() -> Result<Config, String> {
         std::fs::write(config::path(), config::DEFAULT_TOML).map_err(|e| e.to_string())?;
     }
     let cfg = config::load()?;
-    let conf_ok = std::fs::read_to_string(tmux::conf_path())
-        .ok()
-        .and_then(|t| t.lines().find_map(|l| l.strip_prefix("# flokr-exe: ").map(String::from)))
-        .map(|p| std::path::Path::new(&p).exists())
+    let conf = std::fs::read_to_string(tmux::conf_path()).unwrap_or_default();
+    let exe_ok = conf
+        .lines()
+        .find_map(|l| l.strip_prefix("# flokr-exe: "))
+        .map(|p| std::path::Path::new(p).exists())
         .unwrap_or(false);
-    if !conf_ok {
+    let version_ok = conf
+        .lines()
+        .find_map(|l| l.strip_prefix("# flokr-conf: "))
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .map(|v| v >= CONF_VERSION)
+        .unwrap_or(false);
+    if !exe_ok || !version_ok {
         write_tmux_conf(&cfg)?;
     }
     Ok(cfg)
 }
 
+/// Bumped whenever the shipped tmux.conf template changes in a way an existing
+/// file has to pick up. `ensure_setup` rewrites anything older, because a conf
+/// that predates a feature silently disables it — the tab strip and tab naming
+/// both live in there. Hand edits survive as long as the stamp is current.
+const CONF_VERSION: u32 = 2;
+
 fn exe() -> String {
     std::env::current_exe()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| "flokr".into())
-}
-
-/// One lockup row as tmux format spans: a colour per cell, so the diagonal
-/// gradient runs across the whole piece the way hamr's lockup does.
-pub fn logo_row(t: &config::Theme, y: usize, shine: Option<&config::Shine>) -> String {
-    config::lockup(y)
-        .chars()
-        .enumerate()
-        .map(|(x, c)| {
-            if c == ' ' || c == '\u{2800}' {
-                " ".to_string()
-            } else {
-                format!("#[fg={}]#[bg={}]{c}", config::logo_color(t, x, y, shine), t.panel_bg())
-            }
-        })
-        .collect()
 }
 
 /// The tab strip, copied from herdr's: one row of filled blocks, no borders,
@@ -263,22 +285,20 @@ fn button(t: &config::Theme, name: &str, glyph: &str) -> String {
 
 fn write_tmux_conf(cfg: &Config) -> Result<(), String> {
     let t = &cfg.theme;
-    // The wordmark is centred over the sidebar, and the pane edge is drawn at the
-    // sidebar's boundary column so the divider carries on up through the bar.
-    let side = (cfg.sidebar_width as usize).max(config::lockup_width());
-    let slack = side - config::lockup_width();
-    let (padl, padr) = (slack / 2, slack - slack / 2);
+    // The column over the sidebar is left blank and the pane edge is drawn at
+    // the sidebar's boundary column, so the divider carries on up through the
+    // bar to the very top of the screen.
     let add = format!("{}{}", button(t, "addtab", "+"), button(t, "deltab", "\u{2212}"));
-    let text = format!("# flokr-exe: {}\n{}", exe(), include_str!("flokr.tmux.conf"))
+    let text = format!(
+        "# flokr-exe: {}\n# flokr-conf: {CONF_VERSION}\n{}",
+        exe(),
+        include_str!("flokr.tmux.conf")
+    )
         .replace("{{TABS}}", &tab_strip(cfg))
         .replace("{{ADD}}", &add)
         .replace("{{EXE}}", &exe())
         .replace("{{CONF}}", &tmux::conf_path().to_string_lossy())
-        .replace("{{LOGO0}}", "#{@flokr_logo0}")
-        .replace("{{LOGO1}}", "#{@flokr_logo1}")
-        .replace("{{LOGO2}}", "#{@flokr_logo2}")
-        .replace("{{PADL}}", &" ".repeat(padl))
-        .replace("{{PADR}}", &" ".repeat(padr))
+        .replace("{{SIDEPAD}}", &" ".repeat(cfg.sidebar_width as usize))
         .replace("{{EDGE}}", &format!("#[fg={}]#[bg={}]{}", t.border, t.panel_bg(), '\u{2502}'))
         .replace("{{INK}}", &t.ink)
         .replace("{{TEXT}}", &t.text)
@@ -292,20 +312,6 @@ fn write_tmux_conf(cfg: &Config) -> Result<(), String> {
         .replace("{{PANEL}}", t.panel_bg())
         .replace("{{ACCENT}}", &t.accent);
     std::fs::write(tmux::conf_path(), text).map_err(|e| e.to_string())
-}
-
-/// Paint the lockup into the `@flokr_logo*` options the status bar reads. One
-/// tmux call sets all three rows, so a frame costs a single round trip.
-pub fn paint_logo(t: &config::Theme, shine: Option<&config::Shine>) {
-    let rows: Vec<String> = (0..config::lockup_rows()).map(|y| logo_row(t, y, shine)).collect();
-    let mut args: Vec<String> = vec![];
-    for (y, row) in rows.iter().enumerate() {
-        if y > 0 {
-            args.push(";".into());
-        }
-        args.extend(["set-option".into(), "-g".into(), format!("@flokr_logo{y}"), row.clone()]);
-    }
-    let _ = tmux::run(&args);
 }
 
 fn config_cmd(sub: &str) -> Result<(), String> {
@@ -418,7 +424,6 @@ pub fn space_new(cfg: &Config, label: &str, path: Option<&str>) -> Result<String
     build_window(cfg, &first, &path, None, &[])?;
     tmux::run(&["set-option", "-t", &format!("{name}:"), "@flokr_path", &path])?;
     tmux::run(&["set-option", "-t", &format!("{name}:"), "@flokr_label", &label])?;
-    paint_logo(&cfg.theme, None);
     Ok(name)
 }
 
@@ -428,6 +433,22 @@ pub fn space_new(cfg: &Config, label: &str, path: Option<&str>) -> Result<String
 /// sidebar off afterwards resizes it, and a shell redraws its prompt on every
 /// resize, which is what left three stacked prompts on a fresh space.
 /// `first` is the argv that creates the window itself (a session or a tab).
+/// The argv for a new tab: detached, so it is built before it is ever shown.
+///
+/// A window created live is displayed while it is still being split, so the
+/// shell draws its prompt and then has the rug pulled out from under it — and a
+/// shell redraws on resize without clearing what it drew before, which is what
+/// leaves a new tab with a smeared prompt. Detached, the window takes the
+/// session's size (the attached client's) up front and nothing moves under the
+/// shell. `space_new` has always done this; a tab is the same window. The
+/// caller selects it once it is whole.
+fn new_window_argv(session: &str, path: &str, name: &str) -> Vec<String> {
+    ["new-window", "-d", "-a", "-t", &format!("{session}:"), "-c", path, "-n", name]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
 fn build_window(cfg: &Config, first: &[String], path: &str, cmd: Option<&str>, env: &[String])
     -> Result<(String, String), String>
 {
@@ -442,20 +463,49 @@ fn build_window(cfg: &Config, first: &[String], path: &str, cmd: Option<&str>, e
     // Size the main pane so the sidebar lands on its configured width.
     let total: u16 = f.get(2).and_then(|w| w.parse().ok()).unwrap_or(200);
     let main_w = total.saturating_sub(cfg.sidebar_width + 1).max(20);
-    let mut args: Vec<String> = vec![
-        "split-window".into(), "-h".into(), "-l".into(), main_w.to_string(),
-        "-t".into(), sid.clone(), "-c".into(), path.into(),
-        "-P".into(), "-F".into(), "#{pane_id}".into(),
-    ];
-    for e in env {
-        args.push("-e".into());
-        args.push(e.clone());
-    }
-    if let Some(c) = cmd {
-        args.push(c.to_string());
-    }
-    let main = tmux::run(&args)?;
+    let split = |width: Option<u16>| -> Result<String, String> {
+        let mut args: Vec<String> = vec!["split-window".into(), "-h".into()];
+        if let Some(w) = width {
+            args.extend(["-l".into(), w.to_string()]);
+        }
+        args.extend([
+            "-t".into(), sid.clone(), "-c".into(), path.into(),
+            "-P".into(), "-F".into(), "#{pane_id}".into(),
+        ]);
+        for e in env {
+            args.push("-e".into());
+            args.push(e.clone());
+        }
+        // No command means a shell, and tmux picks it from default-command /
+        // default-shell. Name it outright instead: a window whose only pane is
+        // the sidebar is useless, and an empty default-command on a login shell
+        // that exits at once is the one way to land there.
+        args.push(match cmd {
+            Some(c) => c.to_string(),
+            None => login_shell(),
+        });
+        tmux::run(&args)
+    };
+    // A window narrower than the split asks for refuses the size outright;
+    // take whatever tmux will give rather than leave the tab without a pane.
+    let main = split(Some(main_w)).or_else(|_| split(None))?;
+
+    // A shell born beside a pane that is still painting can leave a half-drawn
+    // prompt behind. One detached redraw settles every new tab the same way an
+    // attach does.
+    let _ = tmux::run(&["run-shell", "-b", &format!("{} _tidy", shell_quote(&exe()))]);
     Ok((wid, main))
+}
+
+/// The interactive shell a plain pane should run, as a login shell, which is
+/// what tmux itself would have started.
+fn login_shell() -> String {
+    let sh = std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| tmux::run(&["show-option", "-gqv", "default-shell"]).ok().filter(|s| !s.trim().is_empty()))
+        .unwrap_or_else(|| "/bin/sh".into());
+    format!("exec {} -l", shell_quote(sh.trim()))
 }
 
 fn shell_quote(s: &str) -> String {
@@ -467,18 +517,38 @@ fn shell_quote(s: &str) -> String {
 }
 
 /// New window (tab) in the session of `target`, with its own sidebar.
-pub fn tab_new(cfg: &Config, target: Option<&str>, path: Option<&str>) -> Result<String, String> {
+/// `name` is the tab's label; without one it is the directory's name.
+pub fn tab_new(cfg: &Config, target: Option<&str>, name: Option<&str>, path: Option<&str>)
+    -> Result<String, String>
+{
     let p = resolve_any(target)?;
     let session_path = tmux::sessions().into_iter().find(|s| s.name == p.session).map(|s| s.path).unwrap_or_default();
     let path = match path.map(str::trim).filter(|s| !s.is_empty()) {
         Some(x) => abs_path(x)?,
         None => if session_path.is_empty() { p.path.clone() } else { session_path },
     };
-    let first: Vec<String> = [
-        "new-window", "-a", "-t", &format!("{}:", p.session), "-c", &path, "-n", &basename(&path),
-    ].iter().map(|s| s.to_string()).collect();
-    let (wid, _) = build_window(cfg, &first, &path, None, &[])?;
+    let name = match name.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(n) => n.to_string(),
+        None => basename(&path),
+    };
+    let first = new_window_argv(&p.session, &path, &name);
+    let (wid, main) = build_window(cfg, &first, &path, None, &[])?;
+    // Whole, then shown: the shell's prompt is drawn once, at its final size.
+    let _ = tmux::run(&["select-window", "-t", &wid]);
+    let _ = tmux::run(&["select-pane", "-t", &main]);
     Ok(wid)
+}
+
+/// Rename the tab `target` lives in. Tab names are the user's: `automatic-rename`
+/// is off in the generated conf, so a name outlives whatever runs in the tab.
+pub fn tab_rename(target: Option<&str>, name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("tab rename <name>".into());
+    }
+    let p = resolve_any(target)?;
+    tmux::run(&["rename-window", "-t", &p.window_id, "--", name])?;
+    Ok(name.to_string())
 }
 
 // ── agents ───────────────────────────────────────────────────────────
@@ -541,11 +611,9 @@ pub fn agent_new(
         tmux::run(&args)?;
         pid
     } else if tab {
-        let first: Vec<String> = ["new-window", "-a", "-t", &format!("{}:", p.session), "-n", &name]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let (_, pid) = build_window(cfg, &first, &path, Some(&agent.cmd), &env)?;
+        let first = new_window_argv(&p.session, &path, &name);
+        let (wid, pid) = build_window(cfg, &first, &path, Some(&agent.cmd), &env)?;
+        let _ = tmux::run(&["select-window", "-t", &wid]);
         let _ = tmux::run(&["select-pane", "-t", &pid]);
         pid
     } else {
@@ -634,6 +702,38 @@ pub fn resolve_main(target: Option<&str>) -> Result<Pane, String> {
     let mut in_win: Vec<&Pane> = panes.iter().filter(|x| x.window_id == p.window_id && !x.sidebar).collect();
     in_win.sort_by_key(|x| !x.pane_active);
     in_win.first().map(|x| (*x).clone()).ok_or("window has no main pane".into())
+}
+
+// ── dagr ─────────────────────────────────────────────────────────────
+
+/// Split a pane running the DAG view beside the work it describes. The run
+/// file is resolved in the pane's own directory, so `flokr dagr` in a project
+/// finds that project's run.
+fn dagr_pane(target: Option<&str>, arg: Option<&str>) -> Result<(), String> {
+    let p = resolve_main(target)?;
+    let path = crate::dagr::find(arg, std::path::Path::new(&p.path))?;
+    // Already open beside us? Focus it rather than stacking a second copy.
+    if let Some(open) = tmux::panes().into_iter().find(|x| x.window_id == p.window_id && x.dagr) {
+        return tmux::run(&["select-pane", "-t", &open.pane_id]).map(|_| ());
+    }
+    let dir = if p.width >= 150 { "-h" } else { "-v" };
+    let cmd = format!("{} _dagr {}", shell_quote(&exe()), shell_quote(&path.to_string_lossy()));
+    let id = tmux::run(&[
+        "split-window", dir, "-t", &p.pane_id, "-c", &p.path, "-P", "-F", "#{pane_id}", &cmd,
+    ])?;
+    tmux::set_pane_opt(&id, "@flokr_dagr", "1");
+    tmux::set_pane_opt(&id, "@flokr_tidied", "1");
+    Ok(())
+}
+
+/// The sidebar's `d`: open dagr on the tab's main pane.
+pub fn dagr_open(window_id: &str) -> Result<(), String> {
+    let main = tmux::panes()
+        .into_iter()
+        .filter(|x| x.window_id == window_id && !x.sidebar && !x.dagr)
+        .max_by_key(|x| x.pane_active)
+        .ok_or("this tab has no main pane")?;
+    dagr_pane(Some(&main.pane_id), None)
 }
 
 fn focus(target: Option<&str>) -> Result<(), String> {

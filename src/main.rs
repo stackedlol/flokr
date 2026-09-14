@@ -1,5 +1,7 @@
 mod cli;
 mod config;
+mod dagr;
+mod icons;
 mod sidebar;
 mod status;
 mod tmux;
