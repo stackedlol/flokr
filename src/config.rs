@@ -17,9 +17,8 @@ pub struct Config {
 }
 
 /// Colors, as `#rrggbb`. Shared by the sidebar TUI and the generated tmux.conf.
-/// Defaults are the `pastel` theme from the life-os pi vault, warmed with a
-/// bright cream orange that carries the working state and opens the wordmark's
-/// gradient, against white rules and pane borders.
+/// Defaults are the `pastel` theme from the life-os pi vault, against white
+/// rules and pane borders.
 #[derive(Deserialize, Debug, Clone)]
 #[serde(default)]
 pub struct Theme {
@@ -34,7 +33,7 @@ pub struct Theme {
     pub tab: String,      // inactive tab block
     pub border: String,   // pane border
     pub border_active: String,
-    pub working: String,   // the cream orange: the one warm note in the palette
+    pub working: String,
     pub blocked: String,
     pub done: String,
     pub idle: String,
@@ -56,11 +55,11 @@ impl Default for Theme {
             tab: "#2a2730".into(),
             border: "#f4f2f5".into(),
             border_active: "#a6d8b0".into(),
-            working: "#f6b26b".into(),
+            working: "#e8c9a0".into(),
             blocked: "#e58b8b".into(),
             done: "#a6d8b0".into(),
             idle: "#c5b6e3".into(),
-            logo: vec!["#f6b26b".into(), "#f2a8c4".into(), "#c5b6e3".into(), "#a6d8b0".into()],
+            logo: vec!["#f2a8c4".into(), "#c5b6e3".into(), "#a6d8b0".into()],
         }
     }
 }
@@ -209,10 +208,9 @@ cmd = "codehamr"
 
 # Colors (hex), defaulting to the `pastel` theme from the life-os pi vault.
 # [theme]
-# panel   = "#1e1b24"                                        # backing for the chrome
-# accent  = "#f2a8c4"                                        # focused tab, selected row
-# working = "#f6b26b"                                        # the cream orange
-# logo    = ["#f6b26b", "#f2a8c4", "#c5b6e3", "#a6d8b0"]     # sweep across the wordmark
+# panel  = "#1e1b24"                              # backing for the chrome
+# accent = "#f2a8c4"                              # focused tab, selected row
+# logo   = ["#f2a8c4", "#c5b6e3", "#a6d8b0"]      # sweep across the wordmark
 
 # Spaces created on first `flokr`. Add more any time with `flokr space new`.
 # [[spaces]]

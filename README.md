@@ -134,11 +134,9 @@ tmux -L flokr                 the server flokr uses; plain tmux commands against
 
 Colors live in a `[theme]` table of hex strings and feed both the sidebar and the
 generated tmux config, so changing `accent` restyles the focused tab and the
-selected row together, and `logo` restyles the wordmark's gradient. The palette
-is the `pastel` theme from the life-os pi vault warmed with a bright cream
-orange, which carries the working state and opens the wordmark's sweep before it
-runs through pink and lilac into mint. `line` and `border` are white, for the
-sidebar rules and the pane borders, and
+selected row together, and `logo` restyles the wordmark's gradient, which sweeps
+pink through lilac into mint. `line` and `border` are white, for the sidebar
+rules and the pane borders, and
 `panel` backs the sidebar and
 the bar when set, and leaves them transparent when empty. `tab` is the quiet fill
 behind an unfocused tab and the bar's buttons. The defaults are
