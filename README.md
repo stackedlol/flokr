@@ -18,9 +18,8 @@ agent  = tmux pane         (sidebar, bottom section, with live status)
 The sidebar follows herdr's layout: a `spaces` section over an `agents` section,
 each opening with its own rule. Space rows read `icon workspace` / `branch`; agent rows read
 `icon workspace · tab` / `agent`. The dot is the status — filled for working,
-blocked and done, hollow for idle — and `grouped` in the agents header toggles
-to `priority`, which floats blocked agents to the top. `«` collapses the sidebar
-to a strip of dots; `»` brings it back.
+blocked and done, hollow for idle. `«` collapses the sidebar to a strip of
+dots; `»` brings it back.
 
 The top bar is three rows, with the wordmark centred over the sidebar and one tab
 per project beside it. The wordmark is
@@ -81,9 +80,9 @@ Inside the TUI, prefix is `ctrl+b`:
 | `q` | detach; everything keeps running. `flokr` reattaches |
 
 In the sidebar: `j/k` move, `enter` jumps, `n`/`N` start an agent, `t` adds a
-tab, `s` adds a space, `o` toggles the agent sort, `x` kills, `<` collapses,
-`?` lists keys. Clicking works too — rows, the `new` and `menu` labels, the
-`grouped` toggle, the `«`, and the tab bar's tabs and buttons.
+tab, `s` adds a space, `x` kills, `<` collapses, `?` lists keys. Clicking works
+too — rows, the `new` and `menu` labels, the `«`, and the tab bar's tabs and
+buttons.
 
 `new` and `menu` at the foot of the spaces section open popups. `new` offers an
 agent, an agent in a new tab, a tab, or a space; `menu` offers settings, which
@@ -134,9 +133,12 @@ tmux -L flokr                 the server flokr uses; plain tmux commands against
 ```
 
 Colors live in a `[theme]` table of hex strings and feed both the sidebar and the
-generated tmux config, so changing `accent` restyles the active tab and the
-selected row together, and `logo` restyles the mark's gradient. `line` and
-`border` are white by default, for the sidebar rules and the pane borders, and
+generated tmux config, so changing `accent` restyles the focused tab and the
+selected row together, and `logo` restyles the wordmark's gradient. The palette
+is the `pastel` theme from the life-os pi vault warmed with a bright cream
+orange, which carries the working state and opens the wordmark's sweep before it
+runs through pink and lilac into mint. `line` and `border` are white, for the
+sidebar rules and the pane borders, and
 `panel` backs the sidebar and
 the bar when set, and leaves them transparent when empty. `tab` is the quiet fill
 behind an unfocused tab and the bar's buttons. The defaults are

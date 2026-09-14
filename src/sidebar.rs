@@ -82,22 +82,6 @@ impl Overlay {
     }
 }
 
-/// Sort/group mode for the agents section, mirroring herdr's toggle.
-#[derive(Clone, Copy, PartialEq)]
-enum Sort {
-    Spaces,
-    Priority,
-}
-
-impl Sort {
-    fn label(self) -> &'static str {
-        match self {
-            Sort::Spaces => "grouped",
-            Sort::Priority => "priority",
-        }
-    }
-}
-
 struct Palette {
     ink: Color,
     /// None when the chrome is left transparent.
@@ -177,7 +161,6 @@ struct App {
     spaces: Vec<SpaceRow>,
     agents: Vec<AgentRow>,
     sel: usize,
-    sort: Sort,
     space_scroll: usize,
     agent_scroll: usize,
     prev: HashMap<String, Status>,
@@ -244,10 +227,6 @@ impl App {
         }
         self.prev.retain(|k, _| panes.iter().any(|p| &p.pane_id == k));
         self.seen.retain(|k, _| panes.iter().any(|p| &p.pane_id == k));
-
-        if self.sort == Sort::Priority {
-            agents.sort_by(|a, b| b.status.rank().cmp(&a.status.rank()).then(a.space.cmp(&b.space)));
-        }
 
         self.spaces = sessions
             .iter()
@@ -479,11 +458,6 @@ impl App {
         self.over_sel = 0;
     }
 
-    fn toggle_sort(&mut self) {
-        self.sort = if self.sort == Sort::Spaces { Sort::Priority } else { Sort::Spaces };
-        self.refresh();
-    }
-
     fn key(&mut self, code: KeyCode, mods: KeyModifiers) -> bool {
         if let Some((kind, label, mut buf)) = self.prompt.take() {
             match code {
@@ -524,7 +498,6 @@ impl App {
             KeyCode::Enter => self.go(),
             KeyCode::Tab | KeyCode::Right | KeyCode::Esc => { let _ = tmux::run(&["last-pane", "-t", &self.my_window]); }
             KeyCode::Char('<') | KeyCode::Char(',') | KeyCode::Left | KeyCode::Char('h') => self.set_collapsed(true),
-            KeyCode::Char('o') => self.toggle_sort(),
             KeyCode::Char('n') => self.new_agent(false),
             KeyCode::Char('N') => self.new_agent(true),
             KeyCode::Char('a') => self.ask_agent(false),
@@ -586,9 +559,8 @@ impl App {
             }
             return;
         }
-        // "agents" header: the right-hand label toggles sort
+        // "agents" header
         if row == divider_y + 1 {
-            if col + 10 >= w { self.toggle_sort() }
             return;
         }
         if row == last {
@@ -661,7 +633,7 @@ impl App {
 
         // ── agents ──────────────────────────────────────────────────
         out.push(Line::from(Span::styled("─".repeat(w), rule)));
-        out.push(split(" agents", &format!("{} ", self.sort.label()), head, head));
+        out.push(Line::from(Span::styled(" agents", head)));
         out.push(Line::raw(""));
         let body = last.saturating_sub(divider_y + AGENTS_TOP) as usize / 2;
         let a_sel = self.sel.checked_sub(self.spaces.len());
@@ -787,10 +759,10 @@ impl App {
     }
 }
 
-const HELP: [&str; 24] = [
+const HELP: [&str; 23] = [
     " keys", "", " j/k   move", " enter go", " tab   main pane", " n     new agent",
     " N     agent in new tab", " a/A   agent, named", " t     new tab", " s     new space",
-    " S     space, named", " +     new menu", " m     menu", " o     sort agents",
+    " S     space, named", " +     new menu", " m     menu",
     " x     close", " <     collapse", " q     detach", "",
     " prefix ctrl+b then", " n/N/t/S same as above", " v/-   split shell",
     " x/X   kill pane/tab", " h/j/k/l panes", " 1-9   tabs",
@@ -834,7 +806,6 @@ pub fn run(cfg: Config) -> Result<(), String> {
         spaces: vec![],
         agents: vec![],
         sel: 0,
-        sort: Sort::Spaces,
         space_scroll: 0,
         agent_scroll: 0,
         prev: HashMap::new(),
