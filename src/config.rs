@@ -10,6 +10,8 @@ pub struct Config {
     pub sidebar_width: u16,
     /// Characters of window name shown inside a tab; the box is this plus four.
     pub tab_width: u16,
+    /// Sweep a highlight across the mark, the way the pi vault's header does.
+    pub animate: bool,
     pub default_agent: String,
     pub agents: BTreeMap<String, Agent>,
     pub spaces: Vec<Space>,
@@ -27,6 +29,7 @@ pub struct Theme {
     pub dim: String,      // slate: secondary text
     pub line: String,     // rules in the sidebar
     pub faint: String,    // unfocused tab outlines
+    pub panel: String,    // background behind the sidebar and the bar
     pub sel: String,      // selected row background
     pub tab: String,      // inactive tab block
     pub border: String,   // pane border
@@ -48,6 +51,7 @@ impl Default for Theme {
             dim: "#8d8b96".into(),
             line: "#f4f2f5".into(),
             faint: "#5f5d66".into(),
+            panel: "#1e1b24".into(),
             sel: "#332f3b".into(),
             tab: "#2a2730".into(),
             border: "#f4f2f5".into(),
@@ -64,7 +68,7 @@ impl Default for Theme {
 /// The brand mark: a block-grid F in hamr's idiom, two-cell strokes on a
 /// six-row pixel grid folded into three text rows with half blocks. The shaft
 /// runs up past the top bar, the way hamr's left pillar rises above its bar.
-pub const MARK: [&str; 3] = ["\u{2588}\u{2588}\u{2584}\u{2584}\u{2584}\u{2584}", "\u{2588}\u{2588}\u{2584}\u{2584}  ", "\u{2588}\u{2588}    "];
+pub const MARK: [&str; 3] = ["\u{2588}\u{2584}\u{2584}\u{2584}\u{2584}", "\u{2588}\u{2584}\u{2584}  ", "\u{2588}    "];
 
 /// `flokr` set in Snell Roundhand Black and resolved onto braille cells, the
 /// same treatment (and the same face) as the `hamr` wordmark in the pi vault's
@@ -85,9 +89,40 @@ pub fn lockup_width() -> usize {
     MARK[0].chars().count() + LOCKUP_GAP + WORDMARK[0].chars().count()
 }
 
+/// A highlight band travelling the diagonal, in gradient-t units.
+pub struct Shine {
+    pub pos: f32,
+    pub strength: f32,
+}
+
+/// One pass of the highlight across the lockup, then a rest beat.
+pub const SHIMMER_PERIOD_MS: u128 = 5200;
+/// Fraction of the period the band is travelling.
+const SHIMMER_DUTY: f32 = 0.62;
+/// Peak whiteness of the band.
+const SHIMMER_STRENGTH: f32 = 0.55;
+/// Half-width of the band, in gradient-t units.
+const SHINE_HALF_WIDTH: f32 = 0.18;
+
+/// The gradient itself stays put and only a highlight band travels, so the mark
+/// reads as catching the light rather than cycling hue. `pos` starts and ends a
+/// half-width off either edge so the band enters and leaves cleanly, and sin()
+/// fades it in and out over the pass. Ported from the pi vault's header.
+pub fn shimmer(elapsed_ms: u128) -> Option<Shine> {
+    let cycle = (elapsed_ms % SHIMMER_PERIOD_MS) as f32 / SHIMMER_PERIOD_MS as f32;
+    if cycle > SHIMMER_DUTY {
+        return None; // resting between passes
+    }
+    let travel = cycle / SHIMMER_DUTY;
+    Some(Shine {
+        strength: SHIMMER_STRENGTH * (std::f32::consts::PI * travel).sin(),
+        pos: -SHINE_HALF_WIDTH + travel * (1.0 + 2.0 * SHINE_HALF_WIDTH),
+    })
+}
+
 /// Colour of cell (x, y) of the lockup under the diagonal multi-stop gradient,
 /// swept top-left to bottom-right across the whole piece.
-pub fn logo_color(t: &Theme, x: usize, y: usize) -> String {
+pub fn logo_color(t: &Theme, x: usize, y: usize, shine: Option<&Shine>) -> String {
     let stops: Vec<(u8, u8, u8)> = t.logo.iter().map(|s| rgb(s)).collect();
     if stops.is_empty() {
         return t.accent.clone();
@@ -95,17 +130,27 @@ pub fn logo_color(t: &Theme, x: usize, y: usize) -> String {
     let w = (lockup_width() - 1).max(1) as f32;
     let h = (MARK.len() - 1).max(1) as f32;
     let d = ((x as f32 / w + y as f32 / h) / 2.0).clamp(0.0, 1.0);
-    if stops.len() == 1 {
+    let (mut r, mut g, mut b) = if stops.len() == 1 {
         let (r, g, b) = stops[0];
-        return format!("#{r:02x}{g:02x}{b:02x}");
+        (r as f32, g as f32, b as f32)
+    } else {
+        let span = (stops.len() - 1) as f32;
+        let i = ((d * span).floor() as usize).min(stops.len() - 2);
+        let f = d * span - i as f32;
+        let (r0, g0, b0) = stops[i];
+        let (r1, g1, b1) = stops[i + 1];
+        let mix = |a: u8, b: u8| a as f32 + (b as f32 - a as f32) * f;
+        (mix(r0, r1), mix(g0, g1), mix(b0, b1))
+    };
+    if let Some(s) = shine.filter(|s| s.strength > 0.0) {
+        let intensity = (1.0 - (d - s.pos).abs() / SHINE_HALF_WIDTH).max(0.0) * s.strength;
+        if intensity > 0.0 {
+            r += (255.0 - r) * intensity;
+            g += (255.0 - g) * intensity;
+            b += (255.0 - b) * intensity;
+        }
     }
-    let span = (stops.len() - 1) as f32;
-    let i = ((d * span).floor() as usize).min(stops.len() - 2);
-    let f = d * span - i as f32;
-    let (r0, g0, b0) = stops[i];
-    let (r1, g1, b1) = stops[i + 1];
-    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * f).round() as u8;
-    format!("#{:02x}{:02x}{:02x}", mix(r0, r1), mix(g0, g1), mix(b0, b1))
+    format!("#{:02x}{:02x}{:02x}", r.round() as u8, g.round() as u8, b.round() as u8)
 }
 
 /// `#rrggbb` -> (r, g, b). Falls back to mid-grey on anything unparseable.
@@ -137,6 +182,7 @@ pub const DEFAULT_TOML: &str = r##"# flokr config. Everything here is optional.
 
 sidebar_width = 30
 tab_width = 14
+animate = true
 default_agent = "claude"
 
 # Agents are just shell commands (+ optional env). Add your own.
@@ -173,7 +219,7 @@ cmd = "codehamr"
 
 impl Default for Config {
     fn default() -> Self {
-        Config { sidebar_width: 30, tab_width: 14, default_agent: "claude".into(), agents: BTreeMap::new(), spaces: vec![], theme: Theme::default() }
+        Config { sidebar_width: 30, tab_width: 14, animate: true, default_agent: "claude".into(), agents: BTreeMap::new(), spaces: vec![], theme: Theme::default() }
     }
 }
 

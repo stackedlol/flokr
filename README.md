@@ -29,6 +29,16 @@ past the top bar the way hamr's left pillar rises above its own. The wordmark is
 treatment and the same face as the `hamr` wordmark, with one diagonal pink →
 lilac → mint gradient sweeping across both. `tools/braille.py` regenerates it.
 
+The sidebar and the bar are painted on a dark panel colour rather than left
+transparent, so their text reads over a terminal backdrop; the panes themselves
+stay clear. A full-width rule closes the bar off from the terminal below it, and
+doubles as the spaces section's own top divider.
+
+A highlight sweeps the lockup every few seconds and rests between passes, the
+same shimmer the pi vault's header runs, with the gradient staying put so the
+mark reads as catching the light. Only the sidebar that is actually on screen
+paints it, one tmux call per frame, and `animate = false` turns it off.
+
 Tabs are outlined boxes spanning all three rows, so they fill the bar rather than
 sit in it. The focused one is outlined in white with an accent-coloured italic
 name; the rest fade back to a faint outline and dim text. Names are padded to
@@ -121,7 +131,8 @@ Colors live in a `[theme]` table of hex strings and feed both the sidebar and th
 generated tmux config, so changing `accent` restyles the active tab and the
 selected row together, and `logo` restyles the mark's gradient. `line` and
 `border` are white by default, for the sidebar rules and the pane borders, and
-`faint` is what an unfocused tab's outline fades to. The defaults are
+`faint` is what an unfocused tab's outline fades to. `panel` is the background
+behind the sidebar and the bar. The defaults are
 the `pastel` theme from the life-os pi vault, and panes are left transparent so a
 terminal backdrop shows through. Space names may contain dots; tmux rewrites them in its own
 session names, so flokr keeps the name you typed as a display label.

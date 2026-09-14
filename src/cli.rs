@@ -210,7 +210,7 @@ fn exe() -> String {
 
 /// One lockup row as tmux format spans: a colour per cell, so the diagonal
 /// gradient runs across the whole piece the way hamr's lockup does.
-fn logo_row(t: &config::Theme, y: usize) -> String {
+pub fn logo_row(t: &config::Theme, y: usize, shine: Option<&config::Shine>) -> String {
     config::lockup(y)
         .chars()
         .enumerate()
@@ -218,7 +218,7 @@ fn logo_row(t: &config::Theme, y: usize) -> String {
             if c == ' ' || c == '\u{2800}' {
                 " ".to_string()
             } else {
-                format!("#[fg={}]#[bg=default]{c}", config::logo_color(t, x, y))
+                format!("#[fg={}]#[bg={}]{c}", config::logo_color(t, x, y, shine), t.panel)
             }
         })
         .collect()
@@ -235,13 +235,14 @@ fn tab_rows(cfg: &Config) -> [String; 3] {
     let bar: String = std::iter::repeat(H).take(n + 2).collect();
     let name = format!("#{{p{n}:#{{={n}:#{{window_name}}}}}}");
     let range = "#[range=window|#{window_index}]";
+    let bg = &t.panel;
 
-    let edge = |c: &str, l: char, r: char| format!("{range}#[fg={c}]#[bg=default]{l}{bar}{r}#[norange] ");
+    let edge = |c: &str, l: char, r: char| format!("{range}#[fg={c}]#[bg={bg}]{l}{bar}{r}#[norange] ");
     let top = |c: &str| edge(c, '\u{250c}', '\u{2510}');
     let bottom = |c: &str| edge(c, '\u{2514}', '\u{2518}');
     let mid = |c: &str, fg: &str, em: (&str, &str)| {
         format!(
-            "{range}#[fg={c}]#[bg=default]{V}#[fg={fg}]{} {name} #[fg={c}]{}{V}#[norange] ",
+            "{range}#[fg={c}]#[bg={bg}]{V}#[fg={fg}]{} {name} #[fg={c}]{}{V}#[norange] ",
             em.0, em.1
         )
     };
@@ -261,7 +262,7 @@ fn tab_rows(cfg: &Config) -> [String; 3] {
 
 /// A clickable button on the bar, unboxed so it stays quiet beside the tabs.
 fn button(t: &config::Theme, name: &str, glyph: &str) -> String {
-    format!("#[range=user|{name}]#[fg={}]#[bg=default] {glyph} #[norange]", t.dim)
+    format!("#[range=user|{name}]#[fg={}]#[bg={}] {glyph} #[norange]", t.dim, t.panel)
 }
 
 fn write_tmux_conf(cfg: &Config) -> Result<(), String> {
@@ -279,9 +280,10 @@ fn write_tmux_conf(cfg: &Config) -> Result<(), String> {
         .replace("{{ADD}}", &add)
         .replace("{{EXE}}", &exe())
         .replace("{{CONF}}", &tmux::conf_path().to_string_lossy())
-        .replace("{{LOGO0}}", &logo_row(t, 0))
-        .replace("{{LOGO1}}", &logo_row(t, 1))
-        .replace("{{LOGO2}}", &logo_row(t, 2))
+        .replace("{{LOGO0}}", "#{@flokr_logo0}")
+        .replace("{{LOGO1}}", "#{@flokr_logo1}")
+        .replace("{{LOGO2}}", "#{@flokr_logo2}")
+        .replace("{{RULE}}", &"\u{2500}".repeat(500))
         .replace("{{PAD}}", &" ".repeat(left - config::lockup_width() + 1))
         .replace("{{INK}}", &t.ink)
         .replace("{{TEXT}}", &t.text)
@@ -292,8 +294,23 @@ fn write_tmux_conf(cfg: &Config) -> Result<(), String> {
         .replace("{{BORDER_ACTIVE}}", &t.border_active)
         .replace("{{BORDER}}", &t.border)
         .replace("{{FAINT}}", &t.faint)
+        .replace("{{PANEL}}", &t.panel)
         .replace("{{ACCENT}}", &t.accent);
     std::fs::write(tmux::conf_path(), text).map_err(|e| e.to_string())
+}
+
+/// Paint the lockup into the `@flokr_logo*` options the status bar reads. One
+/// tmux call sets all three rows, so a frame costs a single round trip.
+pub fn paint_logo(t: &config::Theme, shine: Option<&config::Shine>) {
+    let rows: Vec<String> = (0..config::MARK.len()).map(|y| logo_row(t, y, shine)).collect();
+    let mut args: Vec<String> = vec![];
+    for (y, row) in rows.iter().enumerate() {
+        if y > 0 {
+            args.push(";".into());
+        }
+        args.extend(["set-option".into(), "-g".into(), format!("@flokr_logo{y}"), row.clone()]);
+    }
+    let _ = tmux::run(&args);
 }
 
 fn config_cmd(sub: &str) -> Result<(), String> {
@@ -399,6 +416,7 @@ pub fn space_new(cfg: &Config, label: &str, path: Option<&str>) -> Result<String
     ])?;
     tmux::run(&["set-option", "-t", &format!("{name}:"), "@flokr_path", &path])?;
     tmux::run(&["set-option", "-t", &format!("{name}:"), "@flokr_label", &label])?;
+    paint_logo(&cfg.theme, None);
     add_sidebar(cfg, &wid, &path)?;
     Ok(name)
 }

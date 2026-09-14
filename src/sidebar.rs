@@ -101,6 +101,7 @@ impl Sort {
 
 struct Palette {
     ink: Color,
+    panel: Color,
     edge: Color,
     text: Color,
     accent: Color,
@@ -117,6 +118,7 @@ impl Palette {
         let c = |h: &str| { let (r, g, b) = config::rgb(h); Color::Rgb(r, g, b) };
         Palette {
             ink: c(&t.ink),
+            panel: c(&t.panel),
             edge: c(&t.border_active),
             text: c(&t.text),
             accent: c(&t.accent),
@@ -149,9 +151,14 @@ impl Palette {
     }
 }
 
-/// A section opens with a rule, its name, and a blank line.
-const HEADER_ROWS: u16 = 3;
+/// The spaces section opens with its name and a blank line; the full-width rule
+/// the status bar ends with already divides it from the tabs.
+const SPACES_TOP: u16 = 2;
+/// The agents section has to draw its own rule, then its name and a blank line.
+const AGENTS_TOP: u16 = 3;
 const COLLAPSED_W: u16 = 4;
+/// Repaint cadence for the mark. Slow: this runs for the whole session.
+const TICK_MS: u64 = 100;
 
 struct App {
     cfg: Config,
@@ -172,6 +179,9 @@ struct App {
     overlay: Overlay,
     over_sel: usize,
     collapsed: bool,
+    /// True when this sidebar is the one on screen, so it drives the mark.
+    drives: bool,
+    frame: Option<u128>,
     last_resize: Instant,
     lonely: u8,
 }
@@ -187,6 +197,7 @@ impl App {
         if let Some(me) = panes.iter().find(|p| p.pane_id == self.me) {
             self.my_window = me.window_id.clone();
             self.my_session = me.session.clone();
+            self.drives = me.viewed();
         }
         self.self_heal(&sessions, &panes);
 
@@ -264,6 +275,30 @@ impl App {
             let _ = tmux::run(&args);
             let _ = tmux::run(&["resize-pane", "-t", &self.me, "-x", &self.width().to_string()]);
         }
+    }
+
+    /// Sweep the highlight across the mark. Only the sidebar that is on screen
+    /// paints, and only when the frame actually changes, so a resting mark
+    /// costs nothing. The clock is wall time, so every client agrees on a frame.
+    fn animate(&mut self) {
+        if !self.cfg.animate || !self.drives {
+            return;
+        }
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let shine = config::shimmer(ms);
+        // One id per painted frame; every resting tick shares the same id.
+        let id = match &shine {
+            Some(_) => ms / u128::from(TICK_MS),
+            None => u128::MAX,
+        };
+        if self.frame == Some(id) {
+            return;
+        }
+        self.frame = Some(id);
+        cli::paint_logo(&self.cfg.theme, shine.as_ref());
     }
 
     fn width(&self) -> u16 {
@@ -512,7 +547,7 @@ impl App {
     /// Vertical geometry, derived once so draw and click agree:
     /// (height of the spaces section, y of the rule, y of the bottom line).
     fn geom(&self, h: u16) -> (u16, u16, u16) {
-        let spaces_h = (h / 2).max(HEADER_ROWS + 1).min(h.saturating_sub(HEADER_ROWS + 2));
+        let spaces_h = (h / 2).max(SPACES_TOP + 1).min(h.saturating_sub(AGENTS_TOP + 2));
         (spaces_h, spaces_h, h.saturating_sub(1))
     }
 
@@ -555,11 +590,11 @@ impl App {
             return;
         }
         // rows are two lines tall in both sections
-        if row >= HEADER_ROWS && row + 1 < spaces_h {
-            let i = ((row - HEADER_ROWS) / 2) as usize + self.space_scroll;
+        if row >= SPACES_TOP && row + 1 < spaces_h {
+            let i = ((row - SPACES_TOP) / 2) as usize + self.space_scroll;
             if i < self.spaces.len() { self.sel = i; self.go(); }
-        } else if row >= divider_y + HEADER_ROWS && row < last {
-            let i = ((row - divider_y - HEADER_ROWS) / 2) as usize + self.agent_scroll;
+        } else if row >= divider_y + AGENTS_TOP && row < last {
+            let i = ((row - divider_y - AGENTS_TOP) / 2) as usize + self.agent_scroll;
             if i < self.agents.len() { self.sel = self.spaces.len() + i; self.go(); }
         }
     }
@@ -596,10 +631,9 @@ impl App {
         let mut out: Vec<Line> = Vec::with_capacity(area.height as usize);
 
         // ── spaces ──────────────────────────────────────────────────
-        out.push(Line::from(Span::styled("─".repeat(w), rule)));
         out.push(Line::from(Span::styled(" spaces", head)));
         out.push(Line::raw(""));
-        let body = spaces_h.saturating_sub(HEADER_ROWS + 1) as usize / 2;
+        let body = spaces_h.saturating_sub(SPACES_TOP + 1) as usize / 2;
         self.space_scroll = scroll_to(self.space_scroll, self.sel.min(self.spaces.len().saturating_sub(1)), body);
         for (i, s) in self.spaces.iter().enumerate().skip(self.space_scroll).take(body) {
             let on = i == self.sel;
@@ -623,7 +657,7 @@ impl App {
         out.push(Line::from(Span::styled("─".repeat(w), rule)));
         out.push(split(" agents", &format!("{} ", self.sort.label()), head, head));
         out.push(Line::raw(""));
-        let body = last.saturating_sub(divider_y + HEADER_ROWS) as usize / 2;
+        let body = last.saturating_sub(divider_y + AGENTS_TOP) as usize / 2;
         let a_sel = self.sel.checked_sub(self.spaces.len());
         self.agent_scroll = scroll_to(self.agent_scroll, a_sel.unwrap_or(0), body);
         for (i, a) in self.agents.iter().enumerate().skip(self.agent_scroll).take(body) {
@@ -672,8 +706,9 @@ impl App {
         };
 
         out.truncate(last as usize);
-        f.render_widget(Paragraph::new(out), Rect { x: area.x, y: area.y, width: area.width, height: last });
-        f.render_widget(Paragraph::new(bottom), Rect { x: area.x, y: area.y + last, width: area.width, height: 1 });
+        let base = Style::default().bg(p.panel);
+        f.render_widget(Paragraph::new(out).style(base), Rect { x: area.x, y: area.y, width: area.width, height: last });
+        f.render_widget(Paragraph::new(bottom).style(base), Rect { x: area.x, y: area.y + last, width: area.width, height: 1 });
 
         if self.overlay != Overlay::None {
             self.draw_overlay(f, area, spaces_h);
@@ -718,7 +753,7 @@ impl App {
         lines.push(Line::from(Span::styled(format!("└{}┘", "─".repeat(inner_w)), edge)));
         lines.truncate(bh as usize);
         f.render_widget(ratatui::widgets::Clear, rect);
-        f.render_widget(Paragraph::new(lines), rect);
+        f.render_widget(Paragraph::new(lines).style(Style::default().bg(p.panel)), rect);
     }
 
     /// Collapsed: just the status dots, spaces over agents, and a » to reopen.
@@ -736,11 +771,11 @@ impl App {
         lines.extend(self.agents.iter().map(|a| dot(Some(a.status))));
         let h = area.height.saturating_sub(1);
         f.render_widget(
-            Paragraph::new(lines.into_iter().take(h as usize).collect::<Vec<_>>()),
+            Paragraph::new(lines.into_iter().take(h as usize).collect::<Vec<_>>()).style(Style::default().bg(p.panel)),
             Rect { x: area.x, y: area.y, width: area.width, height: h },
         );
         f.render_widget(
-            Paragraph::new(Line::from(Span::styled(" »", Style::default().fg(p.dim)))),
+            Paragraph::new(Line::from(Span::styled(" »", Style::default().fg(p.dim)))).style(Style::default().bg(p.panel)),
             Rect { x: area.x, y: area.y + h, width: area.width, height: 1 },
         );
     }
@@ -803,6 +838,8 @@ pub fn run(cfg: Config) -> Result<(), String> {
         overlay: Overlay::None,
         over_sel: 0,
         collapsed,
+        drives: false,
+        frame: None,
         last_resize: Instant::now() - Duration::from_secs(5),
         lonely: 0,
     };
@@ -815,7 +852,8 @@ pub fn run(cfg: Config) -> Result<(), String> {
         if let Err(e) = term.draw(|f| app.draw(f)) {
             break Err(e.to_string());
         }
-        let poll = event::poll(Duration::from_millis(250)).unwrap_or(false);
+        app.animate();
+        let poll = event::poll(Duration::from_millis(TICK_MS)).unwrap_or(false);
         if poll {
             match event::read() {
                 Ok(Event::Key(k)) if k.kind != KeyEventKind::Release => {
@@ -841,6 +879,9 @@ pub fn run(cfg: Config) -> Result<(), String> {
             last = Instant::now();
         }
     };
+    if app.drives && app.cfg.animate {
+        cli::paint_logo(&app.cfg.theme, None);
+    }
     let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
     ratatui::restore();
     result
