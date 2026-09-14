@@ -41,9 +41,10 @@ paints it, one tmux call per frame, and `animate = false` turns it off.
 Tabs are laid out like herdr's: one row of filled blocks with no borders, each
 sized to its name with two spaces either side and a column of gap between. The
 focused one is knocked out of a block of the accent colour; the rest are white on
-a quiet fill. `<` and `>` step between tabs and `+` and `−` add and close one,
-all clickable. The third row ends with the focused agent, the space, and its tab
-count.
+a quiet fill. `+` and `−` add and close one, and clicking a tab focuses it. There
+are no scroll keys: a handful of projects never overflows the strip, and `prefix
+Tab` and `prefix 1-9` step between them. The third row ends with the focused
+agent, the space, and its tab count.
 
 ## Install
 

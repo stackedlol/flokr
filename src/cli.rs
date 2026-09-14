@@ -268,11 +268,9 @@ fn write_tmux_conf(cfg: &Config) -> Result<(), String> {
     let side = (cfg.sidebar_width as usize).max(config::lockup_width());
     let slack = side - config::lockup_width();
     let (padl, padr) = (slack / 2, slack - slack / 2);
-    let nav = format!("{}{}", button(t, "prevtab", "<"), button(t, "nexttab", ">"));
     let add = format!("{}{}", button(t, "addtab", "+"), button(t, "deltab", "\u{2212}"));
     let text = format!("# flokr-exe: {}\n{}", exe(), include_str!("flokr.tmux.conf"))
         .replace("{{TABS}}", &tab_strip(cfg))
-        .replace("{{NAV}}", &nav)
         .replace("{{ADD}}", &add)
         .replace("{{EXE}}", &exe())
         .replace("{{CONF}}", &tmux::conf_path().to_string_lossy())
