@@ -19,7 +19,7 @@ The sidebar is a `spaces` section over an `agents` section, split by a rule.
 Space rows read `icon workspace` over `tabs branch`, where `tabs` is one square
 per tab open in that space and the square for the tab you are in is filled. The
 section's header is drawn by the top bar, in the column over the sidebar, so the
-list starts on the pane's first row instead of two rows below an empty band. The
+list starts on the pane's first row instead of below an empty band. The
 `«` up there collapses the sidebar to a strip of dots; the `»` it leaves in the
 same corner brings it back, as does `<` / `>` from the keyboard.
 
@@ -110,15 +110,19 @@ collapsed sidebar has no room for the plot and keeps the fact: one eighth-block
 at the foot of the strip, filling as the machine does, in the same heat colour.
 A platform flokr has no reading for draws nothing at all rather than a flat lie.
 
-The top bar is two rows: tabs across the first, the focused agent and space
-summary on the second. The column over the sidebar carries the sidebar's own
-header — `spaces`, and the `«` against the edge — because those two rows are
-taken off the top of the sidebar whether it uses them or not, and every row
-carries the pane edge at the sidebar's boundary column, so the divider runs
-unbroken from the very top of the screen. Collapsing the sidebar narrows that
-column with it, and the header becomes the `»` that reopens it. The chrome is transparent, so a
-terminal backdrop shows through; setting `panel` to a colour backs the sidebar
-and the bar with it instead.
+The top bar is one row, and it is tabs. It used to be two, with the focused
+agent and a space summary along the second, and that second row was a band of
+empty bar between the tabs and whatever the pane draws on its first line — a
+shell prompt, usually. The summary went with it rather than moving right: it
+named the thing you were already looking at, and the sidebar names it better.
+The column over the sidebar carries the sidebar's own header — `spaces`, and the
+`«` against the edge — because that row is taken off the top of the sidebar
+whether it uses it or not, and it carries the pane edge at the sidebar's
+boundary column, so the divider runs unbroken from the very top of the screen.
+Collapsing the sidebar narrows that column with it, and the header becomes the
+`»` that reopens it. The chrome is transparent, so a terminal backdrop shows
+through; setting `panel` to a colour backs the sidebar and the bar with it
+instead.
 
 Tabs are laid out like herdr's: one row of filled blocks with no borders, each
 sized to its name with two spaces either side and a column of gap between. The

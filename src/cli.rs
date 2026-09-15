@@ -379,7 +379,7 @@ pub fn ensure_setup() -> Result<Config, String> {
 /// file has to pick up. `ensure_setup` rewrites anything older, because a conf
 /// that predates a feature silently disables it — the tab strip and tab naming
 /// both live in there. Hand edits survive as long as the stamp is current.
-const CONF_VERSION: u32 = 11;
+const CONF_VERSION: u32 = 13;
 
 /// The flokr binary, quoted for a shell command line.
 pub fn exe_quoted() -> String {
@@ -424,12 +424,12 @@ fn tab_strip(cfg: &Config) -> String {
 
 /// The sidebar's header, drawn in the bar's own top row.
 ///
-/// tmux gives the status bar the top two rows of the screen, which used to mean
-/// two empty rows above a sidebar whose header then started below them. The
-/// header lives up here instead: the name on the left, the « that shuts the
-/// sidebar against the pane edge, and the list starting on the sidebar's very
-/// first row. `@flokr_shut` is the sidebar's own word for how wide it is now —
-/// a window option, so the bar can read it from whichever pane is active — and
+/// tmux gives the status bar the top row of the screen, which used to mean an
+/// empty row above a sidebar whose header then started below it. The header
+/// lives up here instead: the name on the left, the « that shuts the sidebar
+/// against the pane edge, and the list starting on the sidebar's very first
+/// row. `@flokr_shut` is the sidebar's own word for how wide it is now — a
+/// window option, so the bar can read it from whichever pane is active — and
 /// a shut sidebar is four columns holding nothing but the » that reopens it.
 ///
 /// Both branches are exactly as wide as the pane beneath them, so `{{EDGE}}`
@@ -459,13 +459,6 @@ fn side_open(cfg: &Config) -> String {
 fn side_shut(t: &config::Theme) -> String {
     let pad = (crate::sidebar::COLLAPSED_W as usize).saturating_sub(3);
     format!("#[bg={}]{}{}", t.panel_bg(), toggle(t, "\u{bb}"), " ".repeat(pad))
-}
-
-/// The blank column over the sidebar on the bar's second row, tracking the
-/// same width so the divider under it stays on the pane edge.
-fn side_pad(cfg: &Config) -> String {
-    let (shut, open) = (crate::sidebar::COLLAPSED_W as usize, cfg.sidebar_width as usize);
-    format!("#{{?@flokr_shut,{},{}}}", " ".repeat(shut), " ".repeat(open))
 }
 
 /// The « / » itself: a range, so a click on it reaches `_side`.
@@ -546,7 +539,6 @@ fn write_tmux_conf(cfg: &Config) -> Result<(), String> {
         .replace("{{EXE}}", &exe())
         .replace("{{CONF}}", &tmux::conf_path().to_string_lossy())
         .replace("{{SIDEHEAD}}", &side_head(cfg))
-        .replace("{{SIDEPAD}}", &side_pad(cfg))
         .replace("{{EDGE}}", &format!("#[fg={}]#[bg={}]{}", t.border, t.panel_bg(), '\u{2502}'))
         .replace("{{INK}}", &t.ink)
         .replace("{{TEXT}}", &t.text)
@@ -1277,9 +1269,6 @@ mod tests {
         let w = cfg.sidebar_width as usize;
         assert_eq!(plain(&side_open(&cfg)).chars().count(), w, "{:?}", plain(&side_open(&cfg)));
         assert_eq!(plain(&side_shut(&cfg.theme)).chars().count(), crate::sidebar::COLLAPSED_W as usize);
-        // The pad on the second row tracks the same two widths.
-        let pad = side_pad(&cfg);
-        assert!(pad.contains(&" ".repeat(w)) && pad.contains(&" ".repeat(crate::sidebar::COLLAPSED_W as usize)));
     }
 
     #[test]

@@ -5,9 +5,9 @@
 //! in that space and the square for the tab you are sitting in is filled.
 //!
 //! The spaces section has no header of its own in here: the status bar takes
-//! the top two rows of the screen, so it draws `spaces` and the « that shuts
-//! the sidebar in the column it leaves over this pane, and the list starts on
-//! row zero rather than under a band of empty bar. See `cli::side_head`.
+//! the top row of the screen, so it draws `spaces` and the « that shuts the
+//! sidebar in the column it leaves over this pane, and the list starts on row
+//! zero rather than under a band of empty bar. See `cli::side_head`.
 //!
 //! The agents section is herdr-icon-agent-ui's tree: `space` → `tab` → agent.
 //! An agent's own line is `logo state task`, and under it hang the space and
@@ -268,7 +268,7 @@ impl Palette {
 const SECTION_TOP: u16 = 2;
 /// The spaces section opens with neither. Its header — the name and the « that
 /// closes the sidebar — is drawn by the top bar, in the column tmux leaves over
-/// this pane, so the two rows the bar takes off the top of the screen carry the
+/// this pane, so the row the bar takes off the top of the screen carries the
 /// header instead of sitting empty above one. The list starts on row zero.
 const SPACE_TOP: u16 = 0;
 /// The most squares a tab counter ever draws. Past a dozen the array has
@@ -1168,7 +1168,7 @@ impl App {
         let rows = body.height as usize / 2;
         self.space_scroll = scroll_to(self.space_scroll, self.sel.min(self.spaces.len().saturating_sub(1)), rows);
         // No header line: the bar above the pane carries it, so the first
-        // space sits on the first row of the sidebar rather than two rows down
+        // space sits on the first row of the sidebar rather than a row down
         // from a band of empty bar.
         let mut out: Vec<Line> = vec![];
         for (i, s) in self.spaces.iter().enumerate().skip(self.space_scroll).take(rows) {
