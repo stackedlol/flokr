@@ -13,6 +13,11 @@ pub struct Config {
     /// Agent logos: "auto" (font when installed), "font", "text", "none".
     pub icons: String,
     pub default_agent: String,
+    /// Desktop notification when an agent stops working while you are looking
+    /// somewhere else. The whole point of a swarm is not watching every pane.
+    pub notify: bool,
+    /// Keep the `auto` snapshot current while the sidebar runs.
+    pub autosave: bool,
     pub agents: BTreeMap<String, Agent>,
     pub spaces: Vec<Space>,
     pub theme: Theme,
@@ -148,6 +153,8 @@ impl Default for Config {
             animate: true,
             icons: "auto".into(),
             default_agent: "claude".into(),
+            notify: true,
+            autosave: true,
             agents: BTreeMap::new(),
             spaces: vec![],
             theme: Theme::default(),

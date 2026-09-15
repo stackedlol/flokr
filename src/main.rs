@@ -4,6 +4,9 @@ mod dagr;
 mod icons;
 mod sidebar;
 mod status;
+mod pick;
+mod snapshot;
+mod swarm;
 mod tmux;
 
 fn main() {

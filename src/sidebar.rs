@@ -256,6 +256,17 @@ impl App {
             let mut st = status::classify(&kind, &screen, changed);
             // done: finished while nobody was looking, until looked at
             let was = self.prev.get(&p.pane_id).copied();
+            // The swarm's whole premise is that you are not watching this pane,
+            // so the one moment worth interrupting you is when it stops needing
+            // the CPU and starts needing you.
+            if self.cfg.notify && !p.viewed() && was == Some(Status::Working) {
+                let who = cli::display_name(p, &sessions);
+                match st {
+                    Status::Blocked => notify(&format!("{who} needs you")),
+                    Status::Idle => notify(&format!("{who} finished")),
+                    _ => {}
+                }
+            }
             if p.viewed() {
                 if p.done { tmux::unset_pane_opt(&p.pane_id, "@flokr_done"); }
             } else if p.done {
@@ -597,14 +608,20 @@ impl App {
 
     /// Vertical geometry, as one Layout so draw and click cannot disagree.
     ///
-    /// Spaces take only the rows they have — a handful of projects should not
-    /// hold half the pane open over nothing — and agents take everything left.
-    /// Half the pane is the ceiling, so a long list of spaces still leaves the
-    /// agents somewhere to go.
+    /// The rule sits near the middle of the pane, so the split reads as a
+    /// balanced split whether there is one space or ten rather than riding up
+    /// against a short list. A longer list of spaces pushes it down as far as
+    /// two thirds, which still leaves the agents somewhere to go.
     fn geom(area: Rect, spaces: usize) -> Areas {
         let want = SECTION_TOP + (spaces as u16 * 2);
+        // The footer sits below the spaces, so the rule lands one row past
+        // this; back the row off to put the rule itself on the midpoint.
+        let middle = (area.height / 2).saturating_sub(1);
+        // max() keeps the range valid — and the clamp from panicking — when the
+        // pane is too short to give the section even its header.
+        let ceiling = (area.height * 2 / 3).max(SECTION_TOP);
         let [spaces, footer, rule, agents, bottom] = Layout::vertical([
-            Constraint::Length(want.clamp(SECTION_TOP, area.height / 2)),
+            Constraint::Length(want.max(middle).clamp(SECTION_TOP, ceiling)),
             Constraint::Length(1), // new / menu
             Constraint::Length(1), // the rule between the sections
             Constraint::Fill(1),   // "agents" + the tree
@@ -890,7 +907,7 @@ impl App {
     }
 }
 
-const HELP: [&str; 26] = [
+const HELP: [&str; 30] = [
     " keys", "", " j/k   move", " enter go", " tab   main pane", " n     new agent",
     " N     agent in new tab", " a/A   agent, named", " t     new tab",
     " T/R   name this tab", " s     new space",
@@ -899,6 +916,8 @@ const HELP: [&str; 26] = [
     " prefix ctrl+b then", " n/N/t/S same as above", " R     name this tab",
     " v/-   split shell",
     " x/X   kill pane/tab", " h/j/k/l panes", " 1-9   tabs",
+    " f     jump to anything", " g     grab path/url",
+    " B     prompt this tab", "",
 ];
 
 /// The distinct values of an iterator, in the order they first appear.
@@ -1002,6 +1021,29 @@ fn capitalize(s: &str) -> String {
     }
 }
 
+/// A desktop notification, best effort and never blocking the draw loop.
+///
+/// Spawned and forgotten: a notifier that is missing, slow, or refused must not
+/// stall the sidebar, and there is nothing useful to do about the failure.
+fn notify(body: &str) {
+    use std::process::{Command, Stdio};
+    let quiet = |c: &mut Command| { c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()); };
+    if cfg!(target_os = "macos") {
+        // A string literal in AppleScript, so a quote in an agent name cannot
+        // run as script.
+        let esc = body.replace('\\', "\\\\").replace('"', "\\\"");
+        let mut c = Command::new("osascript");
+        c.args(["-e", &format!("display notification \"{esc}\" with title \"flokr\"")]);
+        quiet(&mut c);
+        let _ = c.spawn();
+    } else {
+        let mut c = Command::new("notify-send");
+        c.args(["flokr", body]);
+        quiet(&mut c);
+        let _ = c.spawn();
+    }
+}
+
 pub fn run(cfg: Config) -> Result<(), String> {
     let me = std::env::var("TMUX_PANE").map_err(|_| "flokr _sidebar must run inside the flokr tmux server")?;
     let collapsed = tmux::run(&["display-message", "-p", "-t", &me, "#{@flokr_collapsed}"])
@@ -1039,6 +1081,7 @@ pub fn run(cfg: Config) -> Result<(), String> {
     let mut term = ratatui::init();
     let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
     let mut last = Instant::now();
+    let mut last_save = Instant::now();
     let result = loop {
         if let Err(e) = term.draw(|f| app.draw(f)) {
             break Err(e.to_string());
@@ -1067,6 +1110,12 @@ pub fn run(cfg: Config) -> Result<(), String> {
         if last.elapsed() >= Duration::from_secs(1) {
             app.refresh();
             last = Instant::now();
+        }
+        // continuum's job: the roster on disk stays current while anyone is
+        // attached, so a restart costs a `flokr snapshot restore`.
+        if app.cfg.autosave && last_save.elapsed() >= Duration::from_secs(60) {
+            crate::snapshot::autosave();
+            last_save = Instant::now();
         }
     };
     let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);

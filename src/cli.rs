@@ -20,6 +20,17 @@ flokr — ultra-minimal agent command center on tmux
   flokr agent send <name> <text…>    type into an agent and press enter
   flokr agent read <name> [-n lines]
   flokr agent kill <name>
+  flokr agent log <name> [--off]     capture this agent's output to a file
+  flokr swarm ls                     what a selector matches, before you fire
+  flokr swarm spawn -n 4 [--name w] [-a type] [--tab-each]
+  flokr swarm send <text…>           prompt every matched agent
+  flokr swarm wait [--timeout secs]  block until none of them are working
+  flokr swarm kill                   retire them (selector required)
+    selectors: --all --space <s> --tab <t> -a <type> --status <s> --name <sub>
+    with none of those, a swarm command means the agents in this tab
+  flokr snapshot [ls] | save [name] | restore [name]
+  flokr jump                         filter every space, tab and agent; go there
+  flokr grab [agent]                 paths and urls from its scrollback
   flokr dagr [run.json]              live DAG of a multi-agent run, in a pane
   flokr split -h|-v                  plain shell pane
   flokr focus                        toggle sidebar / main pane
@@ -37,8 +48,16 @@ pub struct Args {
 }
 
 pub fn parse(argv: Vec<String>) -> Args {
+    parse_with(argv, &[])
+}
+
+/// `extra` names options that take a value for this command only. `--tab` is a
+/// bare flag to `agent new` but carries a tab name to `swarm`, so the set of
+/// value-taking options cannot be global.
+pub fn parse_with(argv: Vec<String>, extra: &[&str]) -> Args {
     let mut a = Args { pos: vec![], opts: HashMap::new(), flags: HashSet::new() };
-    let value_opts = ["-t", "-a", "-c", "-n", "--timeout"];
+    let value_opts: Vec<&str> =
+        ["-t", "-a", "-c", "-n", "--timeout"].iter().copied().chain(extra.iter().copied()).collect();
     let mut it = argv.into_iter();
     while let Some(x) = it.next() {
         if value_opts.contains(&x.as_str()) {
@@ -55,7 +74,31 @@ pub fn parse(argv: Vec<String>) -> Args {
 }
 
 pub fn run(argv: Vec<String>) -> Result<(), String> {
-    let a = parse(argv);
+    let a = parse(argv.clone());
+    // swarm's selectors take values; re-read the line now that the command is
+    // known, so no other command's flags change meaning.
+    let a = match a.pos.first().map(String::as_str) {
+        Some("swarm") => parse_with(argv, &["--space", "--tab", "--status", "--name"]),
+        _ => a,
+    };
+    // `-q` means a tmux key binding started us, through `run-shell`. tmux pipes
+    // everything such a command writes — stdout and stderr alike — into the
+    // active pane and drops it into view mode, so a printed id buries the shell
+    // the binding just opened under a copy-mode overlay reading `@12`. Say
+    // nothing on success, and put a failure on the status line instead, which
+    // is where a message belongs.
+    let quiet = a.flags.contains("-q");
+    match dispatch(a) {
+        Err(e) if quiet => {
+            let _ = tmux::run(&["display-message", &format!("flokr: {e}")]);
+            Ok(())
+        }
+        r => r,
+    }
+}
+
+fn dispatch(a: Args) -> Result<(), String> {
+    let quiet = a.flags.contains("-q");
     let cmd = a.pos.first().map(String::as_str).unwrap_or("open");
     let sub = a.pos.get(1).map(String::as_str).unwrap_or("");
     let rest: Vec<String> = a.pos.iter().skip(2).cloned().collect();
@@ -75,6 +118,7 @@ pub fn run(argv: Vec<String>) -> Result<(), String> {
             }
             Ok(())
         }
+        "_ask" => ask(sub),
         "_sidebar" => { let cfg = ensure_setup()?; crate::sidebar::run(cfg) }
         "_dagr" => {
             let cfg = ensure_setup()?;
@@ -97,7 +141,7 @@ pub fn run(argv: Vec<String>) -> Result<(), String> {
                         Some(name) => space_new(&cfg, name, words.get(1).map(String::as_str))?,
                         None => space_here(&cfg, a.opts.get("-t").map(String::as_str))?,
                     };
-                    println!("{s}");
+                    if !quiet { println!("{s}"); }
                     Ok(())
                 }
                 "ls" | "" => {
@@ -127,13 +171,13 @@ pub fn run(argv: Vec<String>) -> Result<(), String> {
                         words.first().map(String::as_str),
                         words.get(1).map(String::as_str),
                     )?;
-                    println!("{w}");
+                    if !quiet { println!("{w}"); }
                     Ok(())
                 }
                 "rename" | "name" => {
                     let name = rest.join(" ");
                     let w = tab_rename(a.opts.get("-t").map(String::as_str), &name)?;
-                    println!("{w}");
+                    if !quiet { println!("{w}"); }
                     Ok(())
                 }
                 _ => Err(format!("unknown: tab {sub}")),
@@ -155,7 +199,7 @@ pub fn run(argv: Vec<String>) -> Result<(), String> {
                         a.opts.get("-c").map(String::as_str),
                         a.flags.contains("--tab"),
                     )?;
-                    println!("{id}");
+                    if !quiet { println!("{id}"); }
                     Ok(())
                 }
                 "ls" | "" => {
@@ -187,10 +231,7 @@ pub fn run(argv: Vec<String>) -> Result<(), String> {
                 "send" => {
                     let name = rest.first().ok_or("agent send <name> <text>")?;
                     let p = find_agent(name)?;
-                    let text = rest[1..].join(" ");
-                    tmux::run(&["send-keys", "-t", &p.pane_id, "-l", &text])?;
-                    std::thread::sleep(Duration::from_millis(150));
-                    tmux::run(&["send-keys", "-t", &p.pane_id, "Enter"]).map(|_| ())
+                    agent_send(&p, &rest[1..].join(" "))
                 }
                 "read" => {
                     let name = rest.first().ok_or("agent read <name>")?;
@@ -199,12 +240,62 @@ pub fn run(argv: Vec<String>) -> Result<(), String> {
                     println!("{}", tmux::run(&["capture-pane", "-p", "-t", &p.pane_id, "-S", &format!("-{n}")])?);
                     Ok(())
                 }
+                "log" => {
+                    let name = rest.first().ok_or("agent log <name> [--off]")?;
+                    let p = find_agent(name)?;
+                    agent_log(&p, a.flags.contains("--off"), quiet)
+                }
                 "kill" => {
                     let name = rest.first().ok_or("agent kill <name>")?;
                     let p = find_agent(name)?;
                     tmux::run(&["kill-pane", "-t", &p.pane_id]).map(|_| ())
                 }
                 _ => Err(format!("unknown: agent {sub}")),
+            }
+        }
+        "jump" => {
+            let cfg = ensure_setup()?;
+            crate::pick::jump(&cfg)
+        }
+        "grab" => {
+            let cfg = ensure_setup()?;
+            crate::pick::grab(&cfg, rest.first().map(String::as_str).or(Some(sub)).filter(|s| !s.is_empty()))
+        }
+        "snapshot" => {
+            let cfg = ensure_setup()?;
+            let name = rest.first().map(String::as_str).unwrap_or("last");
+            match sub {
+                "save" => {
+                    let at = crate::snapshot::save(name)?;
+                    if !quiet { println!("{}", at.display()); }
+                    Ok(())
+                }
+                "restore" => crate::snapshot::restore(&cfg, name, quiet),
+                "ls" | "" => crate::snapshot::list(),
+                _ => Err(format!("unknown: snapshot {sub}")),
+            }
+        }
+        "swarm" => {
+            let cfg = ensure_setup()?;
+            let sel = crate::swarm::Sel::from(&a)?;
+            match sub {
+                "spawn" => crate::swarm::spawn(
+                    &cfg,
+                    a.opts.get("-n").and_then(|n| n.parse().ok()).unwrap_or(2),
+                    a.opts.get("-a").map(String::as_str),
+                    a.opts.get("--name").map(String::as_str),
+                    a.flags.contains("--tab-each"),
+                    quiet,
+                ),
+                "send" => crate::swarm::send(&sel, &rest.join(" "), quiet),
+                "wait" => crate::swarm::wait(
+                    &sel,
+                    a.opts.get("--timeout").and_then(|t| t.parse().ok()).unwrap_or(3600),
+                    quiet,
+                ),
+                "kill" => crate::swarm::kill(&sel, quiet),
+                "ls" | "" => crate::swarm::list(&sel),
+                _ => Err(format!("unknown: swarm {sub}")),
             }
         }
         "split" => {
@@ -244,6 +335,13 @@ pub fn ensure_setup() -> Result<Config, String> {
         .unwrap_or(false);
     if !exe_ok || !version_ok {
         write_tmux_conf(&cfg)?;
+        // A running server keeps the bindings it read at startup, so a rewrite
+        // on disk changes nothing until someone reloads it. Load it now: an
+        // upgrade that fixes a key binding should fix it in the session you are
+        // already sitting in.
+        if tmux::server_running() {
+            let _ = tmux::run(&["source-file", &tmux::conf_path().to_string_lossy()]);
+        }
     }
     Ok(cfg)
 }
@@ -252,7 +350,7 @@ pub fn ensure_setup() -> Result<Config, String> {
 /// file has to pick up. `ensure_setup` rewrites anything older, because a conf
 /// that predates a feature silently disables it — the tab strip and tab naming
 /// both live in there. Hand edits survive as long as the stamp is current.
-const CONF_VERSION: u32 = 2;
+const CONF_VERSION: u32 = 4;
 
 fn exe() -> String {
     std::env::current_exe()
@@ -635,6 +733,44 @@ pub fn agent_new(
     return Ok(pid);
 }
 
+/// Start or stop capturing an agent's output to a file.
+///
+/// tmux's own `pipe-pane`, the mechanism tmux-logging uses, pointed at a path
+/// named for the agent rather than the pane, so a transcript is findable after
+/// the pane is gone. `-o` makes tmux toggle, so a second call is a no-op rather
+/// than a second copy of every line.
+pub fn agent_log(p: &Pane, off: bool, quiet: bool) -> Result<(), String> {
+    if off {
+        tmux::run(&["pipe-pane", "-t", &p.pane_id])?;
+        if !quiet { println!("logging off"); }
+        return Ok(());
+    }
+    let dir = config::dir().join("logs");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let who = if p.name.is_empty() { p.pane_id.trim_start_matches('%') } else { &p.name };
+    let file = dir.join(format!("{}-{stamp}.log", safe_name(who)));
+    tmux::run(&["pipe-pane", "-o", "-t", &p.pane_id, &format!("cat >> {}", shell_quote(&file.to_string_lossy()))])?;
+    if !quiet { println!("{}", file.display()); }
+    Ok(())
+}
+
+/// A filename that survives an agent called `api/v2 (retry)`.
+fn safe_name(s: &str) -> String {
+    s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect()
+}
+
+/// Type text into an agent and press enter. The pause lets an agent's own TUI
+/// take the line before the newline lands; without it fast agents drop input.
+pub fn agent_send(p: &Pane, text: &str) -> Result<(), String> {
+    tmux::run(&["send-keys", "-t", &p.pane_id, "-l", text])?;
+    std::thread::sleep(Duration::from_millis(150));
+    tmux::run(&["send-keys", "-t", &p.pane_id, "Enter"]).map(|_| ())
+}
+
 pub fn display_name(p: &Pane, sessions: &[tmux::Session]) -> String {
     let space = sessions
         .iter()
@@ -743,4 +879,88 @@ fn focus(target: Option<&str>) -> Result<(), String> {
     }
     let side = tmux::panes().into_iter().find(|x| x.window_id == p.window_id && x.sidebar).ok_or("no sidebar in this tab")?;
     tmux::run(&["select-pane", "-t", &side.pane_id]).map(|_| ())
+}
+
+// ── the bottom prompt bar ────────────────────────────────────────────
+
+/// Read one line in the popup the `_ask` bindings open along the bottom of the
+/// screen, vim's `:` line rather than tmux's, which can only ever sit on the
+/// status bar — and flokr's status bar is pinned to the top.
+///
+/// A plain raw-mode reader: tmux has already sized the popup to one row, so
+/// there is nothing to lay out and no need for a terminal backend. Returns
+/// `None` when the prompt was cancelled.
+fn ask_line(label: &str, initial: &str) -> Result<Option<String>, String> {
+    use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+    use std::io::Write;
+
+    let e = |x: std::io::Error| x.to_string();
+    crossterm::terminal::enable_raw_mode().map_err(e)?;
+    let mut buf = initial.to_string();
+    let out = || -> Result<(), String> { std::io::stdout().flush().map_err(e) };
+
+    let draw = |buf: &str| -> Result<(), String> {
+        // \r to column 0, then clear: the row is ours alone.
+        print!("\r\x1b[2K{label} {buf}");
+        out()
+    };
+
+    let done = loop {
+        draw(&buf)?;
+        match event::read().map_err(e) {
+            Ok(Event::Key(k)) if k.kind != KeyEventKind::Release => {
+                let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+                match k.code {
+                    KeyCode::Enter => break Some(buf.clone()),
+                    KeyCode::Esc => break None,
+                    KeyCode::Char('c' | 'g') if ctrl => break None,
+                    KeyCode::Char('u') if ctrl => buf.clear(),
+                    KeyCode::Char('w') if ctrl => {
+                        let cut = buf.trim_end();
+                        buf.truncate(cut.rfind(' ').map(|i| i + 1).unwrap_or(0));
+                    }
+                    KeyCode::Backspace => { buf.pop(); }
+                    KeyCode::Char(c) => buf.push(c),
+                    _ => {}
+                }
+            }
+            Ok(_) => {}
+            Err(x) => {
+                let _ = crossterm::terminal::disable_raw_mode();
+                return Err(x);
+            }
+        }
+    };
+
+    crossterm::terminal::disable_raw_mode().map_err(e)?;
+    print!("\r\x1b[2K");
+    out()?;
+    Ok(done.filter(|s| !s.trim().is_empty()))
+}
+
+/// The `_ask` subcommand: prompt along the bottom, then do the thing. Each arm
+/// owns its prefill, so the binding stays a bare `flokr _ask <what>`.
+fn ask(what: &str) -> Result<(), String> {
+    match what {
+        // No -t: tmux does not expand #{} formats in a popup's command, so the
+        // binding cannot hand us a pane id. The popup shares the client, so
+        // tmux's own current window is already the tab the key was pressed on.
+        "rename" => {
+            let now = tmux::run(&["display-message", "-p", "#W"])?;
+            if let Some(name) = ask_line("tab name:", now.trim())? {
+                tmux::run(&["rename-window", "--", name.trim()])?;
+            }
+            Ok(())
+        }
+        // Fan a prompt out to this tab's agents from the same bottom bar.
+        "swarm" => {
+            let Some(text) = ask_line("swarm ›", "")? else { return Ok(()) };
+            let sel = crate::swarm::Sel::default();
+            let n = crate::swarm::select(&sel)?.len();
+            crate::swarm::send(&sel, &text, true)?;
+            let _ = tmux::run(&["display-message", &format!("flokr: sent to {n} agents")]);
+            Ok(())
+        }
+        _ => Err(format!("unknown prompt '{what}'")),
+    }
 }
