@@ -118,25 +118,27 @@ pub fn logo(kind: &str, mode: Mode) -> String {
 
 // ── lifecycle-state glyphs ───────────────────────────────────────────
 
-/// The working mark: a square node orbiting a square path, clockwise from the
-/// top left. The corners are the four quadrant blocks; between them the node
-/// lights the edge it is crossing, so the previous corner is still glowing as
-/// the next one comes up and the node reads as travelling rather than jumping.
-/// Eight frames in one single-width cell, all block elements — the node is the
-/// same shape as the track it runs on, and no font has to be installed for it.
-pub const ORBIT: [&str; 8] = [
-    "▘", // top left
-    "▀", // crossing the top edge
-    "▝", // top right
-    "▐", // crossing the right edge
-    "▗", // bottom right
-    "▄", // crossing the bottom edge
-    "▖", // bottom left
-    "▌", // crossing the left edge
-];
-/// One full lap. Eight frames at 100 ms, which is also the sidebar's tick, so
-/// every redraw advances the node exactly one step and the orbit runs smooth.
-pub const ORBIT_MS: u128 = 800;
+/// The working mark: a braille cell with one dot out, the gap travelling
+/// clockwise round the rim. Six frames in one single-width cell.
+///
+/// The quadrant blocks this replaced redrew half the cell between frames, so
+/// the mark flickered between shapes rather than moving. Here one frame differs
+/// from the next by a single dot: the mass stays put and only the hole moves,
+/// which is what makes it read as one thing turning rather than a cell
+/// repainting. No font has to be installed for it, the way none did for blocks.
+///
+/// Six dots, not braille's full eight. A braille cell is fixed at four rows by
+/// two columns, and at four rows the mark is a tall rectangle sitting in a
+/// square cell — leaning against the line above and below it. Dropping the
+/// bottom row gives three by two, which is as near square as a braille cell
+/// gets, and the rim it leaves is a ring of exactly six dots with no interior,
+/// so every frame is one step of the same turn.
+pub const SPIN: [&str; 6] = ["⠾", "⠷", "⠯", "⠟", "⠻", "⠽"];
+/// One full turn. Six frames at 80 ms, which is also the sidebar's tick, so
+/// every redraw advances the gap exactly one dot and no frame is skipped or
+/// held twice. 80 ms is the cadence terminal spinners settled on: slower reads
+/// as stalled, faster smears the gap away and the cell looks static.
+pub const SPIN_MS: u128 = 480;
 /// Filled LED for blocked, idle and unknown; colour alone separates them.
 pub const LED: &str = "●";
 /// Work that finished while you were elsewhere.
@@ -144,12 +146,43 @@ pub const DONE: &str = "✓";
 /// A pane that is only a shell.
 pub const QUIET: &str = "·";
 
-/// The orbit frame for a wall-clock instant, so every sidebar agrees on one.
-pub fn orbit_frame(ms: u128) -> &'static str {
-    ORBIT[((ms / (ORBIT_MS / ORBIT.len() as u128)) % ORBIT.len() as u128) as usize]
+/// The two marks that say where an agent is running: a nested square for the
+/// space it belongs to, a hollow one for the tab inside it. The space mark
+/// draws a box with something in it and the tab mark draws an empty one, which
+/// is the same containment the sidebar's tree draws with indentation — so the
+/// pair needs no legend. They stay one cell each, differ at a glance even
+/// before colour, and each owns its own hue.
+pub const SPACE_TAG: &str = "▣";
+pub const TAB_TAG: &str = "▫";
+
+/// The tab counter drawn under a space: the same hollow square [`TAB_TAG`]
+/// marks a tab with, one per tab open in that space, and a filled one for the
+/// tab you are sitting in. One glyph pair doing both jobs means the counter
+/// reads as tabs the moment you have seen a tag, with no legend in between.
+pub const TAB_MARK: &str = TAB_TAG;
+pub const TAB_HERE: &str = "▪";
+
+/// The mark on a row that is waiting for a person: a chevron pointing at the
+/// name, in the status hue, breathing on the shared clock. It sits in the
+/// column the selection bar uses, so a row either says "you are here" or "come
+/// here" and never both — and it is the only thing in the sidebar that moves
+/// without an agent moving it, which is what makes it findable from across a
+/// room full of other terminals.
+pub const READY: &str = "▸";
+
+/// The connector that hangs an agent's space and tab off its own row, the same
+/// elbows `tree` draws a directory's children with. The space branches mid-run
+/// and the tab closes the run, so the two tags read as one stack belonging to
+/// the line above them rather than as two loose rows.
+pub const TREE_MID: &str = "├─";
+pub const TREE_END: &str = "└─";
+
+/// The spinner frame for a wall-clock instant, so every sidebar agrees on one.
+pub fn spin_frame(ms: u128) -> &'static str {
+    SPIN[((ms / (SPIN_MS / SPIN.len() as u128)) % SPIN.len() as u128) as usize]
 }
 
-/// Milliseconds since the epoch — the clock both the orbit and the done-hold run on.
+/// Milliseconds since the epoch — the clock both the spinner and the done-hold run on.
 pub fn now_ms() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

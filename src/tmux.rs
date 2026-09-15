@@ -79,6 +79,11 @@ pub struct Pane {
     pub dagr: bool,     // @flokr_dagr
     pub done: bool,     // @flokr_done
     pub tidied: bool,   // @flokr_tidied
+    /// @flokr_alert — the alert already rung for this run of work, if any.
+    /// Server-wide on purpose: every window has its own sidebar and every one
+    /// of them watches every pane, so "already said" has to be a fact about
+    /// the pane rather than something each sidebar believes on its own.
+    pub alert: String,
 }
 
 impl Pane {
@@ -86,6 +91,18 @@ impl Pane {
     pub fn viewed(&self) -> bool {
         self.attached && self.window_active
     }
+
+    /// See [`pane_num`].
+    pub fn num(&self) -> u32 {
+        pane_num(&self.pane_id)
+    }
+}
+
+/// `%12` as 12, so panes sort the way they were made rather than the way they
+/// spell. Lexically `%10` comes before `%9`, which is the wrong answer for
+/// anything that has to pick out the same one pane from several processes.
+pub fn pane_num(id: &str) -> u32 {
+    id.trim_start_matches('%').parse().unwrap_or(u32::MAX)
 }
 
 const SEP: char = '\t';
@@ -112,14 +129,14 @@ pub fn panes() -> Vec<Pane> {
     let fmt = [
         "#{session_name}", "#{session_attached}", "#{window_id}", "#{window_index}", "#{window_active}", "#{window_name}",
         "#{pane_id}", "#{pane_active}", "#{pane_current_command}", "#{pane_current_path}", "#{pane_title}",
-        "#{pane_width}", "#{pane_height}", "#{@flokr_name}", "#{@flokr_agent}", "#{@flokr_sidebar}", "#{@flokr_done}", "#{@flokr_tidied}", "#{@flokr_dagr}",
+        "#{pane_width}", "#{pane_height}", "#{@flokr_name}", "#{@flokr_agent}", "#{@flokr_sidebar}", "#{@flokr_done}", "#{@flokr_tidied}", "#{@flokr_dagr}", "#{@flokr_alert}",
     ]
     .join("\t");
     let Ok(out) = run(&["list-panes", "-a", "-F", &fmt]) else { return vec![] };
     out.lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split(SEP).collect();
-            if f.len() < 19 { return None; }
+            if f.len() < 20 { return None; }
             Some(Pane {
                 session: f[0].to_string(),
                 attached: f[1] != "0",
@@ -140,6 +157,7 @@ pub fn panes() -> Vec<Pane> {
                 done: !f[16].is_empty(),
                 tidied: !f[17].is_empty(),
                 dagr: !f[18].is_empty(),
+                alert: f[19].to_string(),
             })
         })
         .collect()
@@ -158,11 +176,46 @@ pub fn unset_pane_opt(pane_id: &str, key: &str) {
     let _ = run(&["set-option", "-p", "-u", "-t", pane_id, key]);
 }
 
+/// The same, on a window. What the tab strip reads: a pane option would only
+/// be visible to the pane that set it, and the strip draws one cell per tab.
+pub fn set_window_opt(window_id: &str, key: &str, val: &str) {
+    let _ = run(&["set-option", "-w", "-t", window_id, key, val]);
+}
+
+pub fn unset_window_opt(window_id: &str, key: &str) {
+    let _ = run(&["set-option", "-w", "-u", "-t", window_id, key]);
+}
+
 /// The size of an attached client, if one is already watching.
+///
+/// `display-message` first, which answers for the client this process belongs
+/// to — including from inside a popup, where it reports the client and not the
+/// three-row overlay. Then `list-clients`, which needs no client context at all
+/// and is the only one of the two that answers from a `run-shell`. The caller's
+/// last resort is the terminal's own size, and that is genuinely last: inside a
+/// popup it is the popup, and a space built three rows tall is exactly the
+/// mismatch this function exists to prevent.
 pub fn client_size() -> Option<(u16, u16)> {
-    let out = run(&["display-message", "-p", "#{client_width}\t#{client_height}"]).ok()?;
-    let (w, h) = out.split_once('\t')?;
-    Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
+    let parse = |out: String| -> Option<(u16, u16)> {
+        let (w, h) = out.lines().next()?.split_once('\t')?;
+        Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
+    };
+    run(&["display-message", "-p", "#{client_width}\t#{client_height}"])
+        .ok()
+        .and_then(parse)
+        .or_else(|| {
+            run(&["list-clients", "-F", "#{client_width}\t#{client_height}"]).ok().and_then(parse)
+        })
+}
+
+/// The client watching `session`, or any client at all. `display-popup` refuses
+/// without one, and a key binding's `run-shell` hands its command no client.
+pub fn client_for(session: Option<&str>) -> Option<String> {
+    let first = |out: String| out.lines().next().map(str::to_string).filter(|s| !s.is_empty());
+    session
+        .and_then(|s| run(&["list-clients", "-t", s, "-F", "#{client_name}"]).ok())
+        .and_then(first)
+        .or_else(|| run(&["list-clients", "-F", "#{client_name}"]).ok().and_then(first))
 }
 
 /// The pane this process (or its caller) lives in, if any.

@@ -10,6 +10,7 @@ pub const HELP: &str = "\
 flokr — ultra-minimal agent command center on tmux
 
   flokr [space]                      open (creates spaces from config on first run)
+  flokr space                        pick a space: open ones, then projects
   flokr space new [name] [path]      new space (no name: this directory)
   flokr space ls | rm <name>
   flokr tab new [name] [path]        new project tab in the current space
@@ -35,10 +36,11 @@ flokr — ultra-minimal agent command center on tmux
   flokr split -h|-v                  plain shell pane
   flokr focus                        toggle sidebar / main pane
   flokr config [reset]               show paths (reset rewrites tmux.conf)
+  flokr ding [done|blocked]          play the alert, and say where it came from
 
   agent types come from ~/.config/flokr/config.toml (claude, deepseek, hamr, …)
   creating never prompts; the capital key is the one that asks for a name
-  in the TUI: prefix ctrl+b, then  n agent · N agent in tab · t tab · R name tab · S space · q detach · ? keys
+  in the TUI: prefix ctrl+b, then  n agent · N agent in tab · t tab · R name tab · s space · q detach · ? keys
 ";
 
 pub struct Args {
@@ -118,7 +120,12 @@ fn dispatch(a: Args) -> Result<(), String> {
             }
             Ok(())
         }
-        "_ask" => ask(sub),
+        // The popup closes the instant this returns and takes stderr with it,
+        // so a failed prompt has to say so on the status line or not at all.
+        "_ask" => ask(sub).map_err(|e| {
+            let _ = tmux::run(&["display-message", &format!("flokr: {e}")]);
+            e
+        }),
         "_sidebar" => { let cfg = ensure_setup()?; crate::sidebar::run(cfg) }
         "_dagr" => {
             let cfg = ensure_setup()?;
@@ -131,6 +138,10 @@ fn dispatch(a: Args) -> Result<(), String> {
             dagr_pane(a.opts.get("-t").map(String::as_str), a.pos.get(1).map(String::as_str))
         }
         "config" => config_cmd(sub),
+        "ding" => {
+            let cfg = ensure_setup()?;
+            crate::notify::test(&cfg, sub)
+        }
         "open" => open(if sub.is_empty() { None } else { Some(sub) }),
         "space" => {
             let cfg = ensure_setup()?;
@@ -141,10 +152,17 @@ fn dispatch(a: Args) -> Result<(), String> {
                         Some(name) => space_new(&cfg, name, words.get(1).map(String::as_str))?,
                         None => space_here(&cfg, a.opts.get("-t").map(String::as_str))?,
                     };
+                    // Switch to it. space_here returns an existing space when
+                    // one already covers this path, so without this the key
+                    // does nothing at all and reads as broken.
+                    let _ = tmux::run(&["switch-client", "-t", &format!("{s}:")]);
                     if !quiet { println!("{s}"); }
                     Ok(())
                 }
-                "ls" | "" => {
+                // Bare `flokr space` is the picker, the way bare `flokr` is
+                // the UI: spaces you have over projects you don't, enter to go.
+                "pick" | "open" | "" => crate::pick::spaces(&cfg),
+                "ls" => {
                     for s in tmux::sessions() {
                         let br = status::git_branch(&s.path).unwrap_or_default();
                         println!("{}\t{}\t{}\t{}", s.label, s.path, br, if s.attached { "attached" } else { "" });
@@ -308,6 +326,12 @@ fn dispatch(a: Args) -> Result<(), String> {
             ensure_setup()?;
             focus(a.opts.get("-t").map(String::as_str))
         }
+        // The bindings for the pickers, which have to be measured before they
+        // are opened. See `pick_popup`.
+        "_popup" => {
+            let cfg = ensure_setup()?;
+            pick_popup(&cfg, sub, a.opts.get("-t").map(String::as_str))
+        }
         other => Err(format!("unknown command: {other}\n{HELP}")),
     }
 }
@@ -350,7 +374,12 @@ pub fn ensure_setup() -> Result<Config, String> {
 /// file has to pick up. `ensure_setup` rewrites anything older, because a conf
 /// that predates a feature silently disables it — the tab strip and tab naming
 /// both live in there. Hand edits survive as long as the stamp is current.
-const CONF_VERSION: u32 = 4;
+const CONF_VERSION: u32 = 10;
+
+/// The flokr binary, quoted for a shell command line.
+pub fn exe_quoted() -> String {
+    shell_quote(&exe())
+}
 
 fn exe() -> String {
     std::env::current_exe()
@@ -366,11 +395,26 @@ fn exe() -> String {
 fn tab_strip(cfg: &Config) -> String {
     let t = &cfg.theme;
     let range = "#[range=window|#{window_index}]";
-    let knockout = if t.panel.is_empty() { &t.ink } else { &t.panel };
-    let tab = |fg: &str, bg: &str| {
-        format!("{range}#[fg={fg}]#[bg={bg}]  #{{window_name}}  #[fg=default]#[bg={}]#[norange] ", t.panel_bg())
-    };
-    format!("#{{W:{},{}}}", tab(&t.text, &t.tab), tab(knockout, &t.accent))
+    // Unfocused: the label in the terminal's own foreground over its own
+    // background — which is exactly how kitty draws an inactive tab, cream on
+    // near-black, rather than a dimmed label.
+    // `@flokr_ready` is the sidebar's mark for a tab holding an agent that
+    // stopped while you were elsewhere — and it carries the glyph itself
+    // rather than a flag, because `#{?x,y,z}` is all commas and no top-level
+    // comma may appear inside `#{W:a,b}`. An unflagged tab expands it to
+    // nothing and draws exactly as it always did.
+    let off = format!(
+        "{range}#[fg={}]#[bg={}]  #{{@flokr_ready}}#{{window_name}}  #[fg=default]#[bg={}]#[norange] ",
+        t.text, t.panel_bg(), t.panel_bg()
+    );
+    // Focused: reverse video. Filling with a named colour would either vanish
+    // into the background or fight the terminal's theme, and reverse is the one
+    // block that is always the right two colours.
+    let on = format!(
+        "{range}#[reverse]  #{{@flokr_ready}}#{{window_name}}  #[noreverse]#[fg=default]#[bg={}]#[norange] ",
+        t.panel_bg()
+    );
+    format!("#{{W:{off},{on}}}")
 }
 
 /// A clickable button on the strip, styled like herdr's scroll and new-tab keys.
@@ -379,6 +423,49 @@ fn button(t: &config::Theme, name: &str, glyph: &str) -> String {
         "#[range=user|{name}]#[fg={}]#[bg={}] {glyph} #[fg=default]#[bg={}]#[norange] ",
         t.dim, t.tab, t.panel_bg()
     )
+}
+
+/// The dropdown a tab drops when you click it.
+///
+/// A tab is both the way to a project and the way to act on it, so clicking one
+/// focuses it and hangs everything it can do underneath: tmux places the menu
+/// with `-x W`, that tab's own column in the strip, and `-y S`, the row under
+/// the bar, so the menu belongs to the tab you clicked rather than to the
+/// screen. The tab is selected first and stays lit while the menu is open.
+///
+/// Items are name, key, command, and an empty name is a rule between groups.
+/// Each command is single-quoted so tmux keeps the `#{}` in it for the moment
+/// the item is picked, when the target is this tab.
+fn tab_menu() -> String {
+    let exe = exe();
+    // `-q` because a menu item goes through run-shell too, which would pipe a
+    // printed window id into the pane it just opened.
+    let run = |args: &str| format!("'run-shell \"{exe} -q {args}\"'");
+    let ask = |what: &str| {
+        format!("'display-popup -B -w 100% -h 3 -x 0 -y \"#{{client_height}}\" -E \"{exe} _ask {what}\"'")
+    };
+    let items: [(&str, &str, String); 8] = [
+        ("rename tab", "r", ask("rename")),
+        ("", "", String::new()),
+        ("new agent", "n", run("agent new -t #{pane_id}")),
+        ("new agent in a tab", "N", run("agent new --tab -t #{pane_id}")),
+        ("new tab", "t", run("tab new -t #{pane_id}")),
+        ("dagr", "d", run("dagr -t #{pane_id}")),
+        ("", "", String::new()),
+        ("close tab", "x", "kill-window".into()),
+    ];
+    // -O is what makes it stick: without it a menu opened by a mouse binding
+    // closes on the button coming back up, so a plain click would open and
+    // shut it in one gesture and only a press-and-drag could ever pick an item.
+    let mut s = String::from("display-menu -O -T \"#[align=centre] #{window_name} \" -x W -y S");
+    for (name, key, cmd) in items {
+        if name.is_empty() {
+            s.push_str(" \"\"");
+        } else {
+            s.push_str(&format!(" \"{name}\" {key} {cmd}"));
+        }
+    }
+    s
 }
 
 fn write_tmux_conf(cfg: &Config) -> Result<(), String> {
@@ -394,6 +481,7 @@ fn write_tmux_conf(cfg: &Config) -> Result<(), String> {
     )
         .replace("{{TABS}}", &tab_strip(cfg))
         .replace("{{ADD}}", &add)
+        .replace("{{TABMENU}}", &tab_menu())
         .replace("{{EXE}}", &exe())
         .replace("{{CONF}}", &tmux::conf_path().to_string_lossy())
         .replace("{{SIDEPAD}}", &" ".repeat(cfg.sidebar_width as usize))
@@ -408,6 +496,8 @@ fn write_tmux_conf(cfg: &Config) -> Result<(), String> {
         .replace("{{BORDER}}", &t.border)
         .replace("{{FAINT}}", &t.faint)
         .replace("{{PANEL}}", t.panel_bg())
+        .replace("{{BAR_TEXT}}", &t.bar_text)
+        .replace("{{BAR}}", t.bar_bg())
         .replace("{{ACCENT}}", &t.accent);
     std::fs::write(tmux::conf_path(), text).map_err(|e| e.to_string())
 }
@@ -512,8 +602,11 @@ pub fn space_new(cfg: &Config, label: &str, path: Option<&str>) -> Result<String
     // Build at the size the window will actually be, so nothing has to resize
     // later: an attached client's size if there is one, otherwise this
     // terminal's, since the client about to attach is almost always this one.
+    // This runs from inside the bottom bar as often as not, and a popup is
+    // three rows tall: `client_size` answers for the client either way, and the
+    // terminal's own size is only worth taking when it is plausibly a terminal.
     let (w, h) = tmux::client_size()
-        .or_else(|| crossterm::terminal::size().ok().filter(|(w, _)| *w > 1))
+        .or_else(|| crossterm::terminal::size().ok().filter(|(w, h)| *w > 40 && *h > 12))
         .unwrap_or((220, 60));
     let first: Vec<String> = [
         "new-session", "-d", "-s", &name, "-c", &path, "-n", &basename(&path),
@@ -794,7 +887,12 @@ pub fn agent_list() -> Vec<(Pane, String, Status)> {
             let (kind, st) = match status::kind(&p) {
                 Some(k) => {
                     let st = status::classify(&k, &tmux::screen(&p.pane_id), false);
-                    (k, if p.done && !p.viewed() { Status::Done } else { st })
+                    // "done" is a held *idle* — work that ended out of sight.
+                    // Without the idle test a stale flag outranks what the pane
+                    // is actually doing, and an agent stopped dead on a prompt
+                    // reports as finished to anything scripting against this.
+                    let done = p.done && !p.viewed() && st == Status::Idle;
+                    (k, if done { Status::Done } else { st })
                 }
                 None => ("shell".to_string(), Status::Shell),
             };
@@ -872,6 +970,31 @@ pub fn dagr_open(window_id: &str) -> Result<(), String> {
     dagr_pane(Some(&main.pane_id), None)
 }
 
+/// Open the bottom bar for a picker, sized to the list it is about to hold.
+///
+/// The height cannot live in the key binding. tmux has no idea how many spaces
+/// there are, so the binding had to name a number, and ten rows for a list of
+/// one is the slab of empty bar this exists to get rid of — a picker should be
+/// the same three rows renaming a tab is when it has as much to say. So the
+/// binding calls flokr, flokr counts, and flokr opens the popup itself.
+pub fn pick_popup(cfg: &Config, what: &str, target: Option<&str>) -> Result<(), String> {
+    // A list row each, then the line you type on and the hint under it.
+    let h = crate::pick::rows(cfg, what).clamp(1, crate::pick::MAX_ROWS) + 2;
+    let cmd = format!("{} -q {what}", exe_quoted());
+    let mut args: Vec<String> =
+        ["display-popup", "-B", "-w", "100%", "-h", &h.to_string(), "-x", "0", "-y", "#{client_height}", "-E", &cmd]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+    // The sidebar calls this from inside a pane and has a client already; a key
+    // binding's `run-shell` has none, and `display-popup` refuses without one.
+    let session = target.and_then(|t| resolve_any(Some(t)).ok()).map(|p| p.session);
+    if let Some(c) = tmux::client_for(session.as_deref()) {
+        args.splice(1..1, ["-c".to_string(), c]);
+    }
+    tmux::run(&args).map(|_| ())
+}
+
 fn focus(target: Option<&str>) -> Result<(), String> {
     let p = resolve_any(target)?;
     if p.sidebar {
@@ -890,30 +1013,67 @@ fn focus(target: Option<&str>) -> Result<(), String> {
 /// A plain raw-mode reader: tmux has already sized the popup to one row, so
 /// there is nothing to lay out and no need for a terminal backend. Returns
 /// `None` when the prompt was cancelled.
-fn ask_line(label: &str, initial: &str) -> Result<Option<String>, String> {
+fn ask_line(title: &str, hint: &str, initial: &str) -> Result<Option<String>, String> {
     use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
-    use std::io::Write;
+    use ratatui::prelude::*;
+    use ratatui::widgets::Paragraph;
 
-    let e = |x: std::io::Error| x.to_string();
-    crossterm::terminal::enable_raw_mode().map_err(e)?;
+    let mut term = ratatui::init();
     let mut buf = initial.to_string();
-    let out = || -> Result<(), String> { std::io::stdout().flush().map_err(e) };
+    // A bar, not a hole in the screen. `bar` is colour 0 — the darkest slot in
+    // the terminal's own theme — and `bar_text` its foreground, the cream that
+    // sits on that same near-black in every other window. Painting with Reset
+    // instead left the pane's own text showing between the rows, which is what
+    // stopped this reading as a command line at all.
+    let t = &config::load().unwrap_or_default().theme;
+    let (bg, fg) = (config::color(t.bar_bg()), config::color(&t.bar_text));
+    let ground = Style::default().bg(bg).fg(fg);
+    let bright = ground;
+    let faint = ground.fg(config::color(&t.dim));
 
-    let draw = |buf: &str| -> Result<(), String> {
-        // \r to column 0, then clear: the row is ours alone.
-        print!("\r\x1b[2K{label} {buf}");
-        out()
-    };
+    let out = loop {
+        if let Err(e) = term.draw(|f| {
+            let area = f.area();
+            // Paint every cell first: a popup opens over a pane, and any cell
+            // left untouched shows that pane through the bar.
+            f.render_widget(Paragraph::new("").style(ground), area);
+            let [head, line, foot] = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Min(0),
+            ])
+            .areas(area);
 
-    let done = loop {
-        draw(&buf)?;
-        match event::read().map_err(e) {
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(format!("  {title}"), bright.add_modifier(Modifier::BOLD)))).style(ground),
+                head,
+            );
+            // A shell's own prompt shape, so typing here feels like typing
+            // anywhere else in the terminal.
+            f.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled("  ❯ ", bright.add_modifier(Modifier::BOLD)),
+                    Span::styled(buf.clone(), bright),
+                    Span::styled("█", faint),
+                ]))
+                .style(ground),
+                line,
+            );
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(format!("  {hint}"), faint))).style(ground),
+                foot,
+            );
+        }) {
+            break Err(e.to_string());
+        }
+
+        match event::read() {
             Ok(Event::Key(k)) if k.kind != KeyEventKind::Release => {
                 let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
                 match k.code {
-                    KeyCode::Enter => break Some(buf.clone()),
-                    KeyCode::Esc => break None,
-                    KeyCode::Char('c' | 'g') if ctrl => break None,
+                    KeyCode::Enter => break Ok(Some(buf.clone())),
+                    KeyCode::Esc => break Ok(None),
+                    KeyCode::Char('c' | 'g') if ctrl => break Ok(None),
                     KeyCode::Char('u') if ctrl => buf.clear(),
                     KeyCode::Char('w') if ctrl => {
                         let cut = buf.trim_end();
@@ -925,17 +1085,31 @@ fn ask_line(label: &str, initial: &str) -> Result<Option<String>, String> {
                 }
             }
             Ok(_) => {}
-            Err(x) => {
-                let _ = crossterm::terminal::disable_raw_mode();
-                return Err(x);
-            }
+            Err(e) => break Err(e.to_string()),
         }
     };
 
-    crossterm::terminal::disable_raw_mode().map_err(e)?;
-    print!("\r\x1b[2K");
-    out()?;
-    Ok(done.filter(|s| !s.trim().is_empty()))
+    ratatui::restore();
+    out.map(|o| o.filter(|s| !s.trim().is_empty()))
+}
+
+/// `name path`, `name`, or a path on its own — whichever was typed.
+///
+/// A line that is already a directory is one field and not two: paths carry
+/// spaces far more often than names do, and splitting on whitespace turned
+/// `~/my code/api` into a space called `~/my` on a path called `code/api`,
+/// which failed with the popup already closing over the error. A path alone
+/// takes its directory's name, exactly as `space new` with no name does.
+fn split_space_line(v: &str) -> (String, Option<String>) {
+    let line = v.trim();
+    let full = config::expand_tilde(line);
+    if std::path::Path::new(&full).is_dir() {
+        return (basename(&full), Some(line.to_string()));
+    }
+    match line.split_once(char::is_whitespace) {
+        Some((name, rest)) => (name.to_string(), Some(rest.trim().to_string())),
+        None => (line.to_string(), None),
+    }
 }
 
 /// The `_ask` subcommand: prompt along the bottom, then do the thing. Each arm
@@ -947,16 +1121,47 @@ fn ask(what: &str) -> Result<(), String> {
         // tmux's own current window is already the tab the key was pressed on.
         "rename" => {
             let now = tmux::run(&["display-message", "-p", "#W"])?;
-            if let Some(name) = ask_line("tab name:", now.trim())? {
+            if let Some(name) = ask_line("rename tab", "enter  rename    esc  cancel", now.trim())? {
                 tmux::run(&["rename-window", "--", name.trim()])?;
             }
             Ok(())
         }
-        // Fan a prompt out to this tab's agents from the same bottom bar.
+        "tab" => {
+            let cfg = ensure_setup()?;
+            let Some(v) = ask_line("new tab", "name [path]    esc  cancel", "")? else { return Ok(()) };
+            let w: Vec<&str> = v.split_whitespace().collect();
+            tab_new(&cfg, None, w.first().copied(), w.get(1).copied())?;
+            Ok(())
+        }
+        "space" => {
+            let cfg = ensure_setup()?;
+            let hint = "name [path]  ·  a path on its own takes its own name    esc  cancel";
+            let Some(v) = ask_line("new space", hint, "")? else { return Ok(()) };
+            let (label, path) = split_space_line(&v);
+            let name = space_new(&cfg, &label, path.as_deref())?;
+            // Go there. A space you cannot see is the same as one that was
+            // never made, which is what made this look broken.
+            tmux::run(&["switch-client", "-t", &format!("{name}:")])?;
+            Ok(())
+        }
+        "agent" | "agent-tab" => {
+            let cfg = ensure_setup()?;
+            let tab = what == "agent-tab";
+            let title = if tab { "new agent in a new tab" } else { "new agent" };
+            let kinds = cfg.agents.keys().cloned().collect::<Vec<_>>().join(" ");
+            let hint = format!("name [type]    types: {kinds}    esc  cancel");
+            let Some(v) = ask_line(title, &hint, "")? else { return Ok(()) };
+            let w: Vec<&str> = v.split_whitespace().collect();
+            let id = agent_new(&cfg, w.first().copied(), w.get(1).copied(), None, None, tab)?;
+            let _ = tmux::run(&["select-pane", "-t", &id]);
+            Ok(())
+        }
+        // Fan a prompt out to this tab's agents from the same bar.
         "swarm" => {
-            let Some(text) = ask_line("swarm ›", "")? else { return Ok(()) };
             let sel = crate::swarm::Sel::default();
             let n = crate::swarm::select(&sel)?.len();
+            let hint = format!("goes to all {n} agents in this tab    esc  cancel");
+            let Some(text) = ask_line("prompt the swarm", &hint, "")? else { return Ok(()) };
             crate::swarm::send(&sel, &text, true)?;
             let _ = tmux::run(&["display-message", &format!("flokr: sent to {n} agents")]);
             Ok(())

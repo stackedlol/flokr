@@ -187,14 +187,14 @@ pub fn load(path: &Path) -> Result<Doc, String> {
 
 // ── glyphs and state vocabulary ──────────────────────────────────────
 
-/// The working mark is flokr's own orbiting square node, so an agent working
-/// in dagr and the same agent working in the sidebar read as the same thing.
+/// The working mark is flokr's own braille spinner, so an agent working in
+/// dagr and the same agent working in the sidebar read as the same thing.
 fn state_glyph(state: &str, ms: Option<u128>) -> String {
     match state {
         "done" => "●".into(),
         "working" => match ms {
-            Some(ms) => crate::icons::orbit_frame(ms).into(),
-            None => crate::icons::ORBIT[0].into(),
+            Some(ms) => crate::icons::spin_frame(ms).into(),
+            None => crate::icons::SPIN[0].into(),
         },
         "blocked" => "■".into(),
         "review" => "◈".into(),
@@ -253,12 +253,11 @@ struct Palette {
     ghost: Color,
     reported: Color,
     heuristic: Color,
-    sel: Color,
 }
 
 impl Palette {
     fn new(t: &config::Theme) -> Palette {
-        let c = |h: &str| { let (r, g, b) = config::rgb(h); Color::Rgb(r, g, b) };
+        let c = |h: &str| config::color(h);
         Palette {
             panel: (!t.panel.is_empty()).then(|| c(&t.panel)),
             done: c(&t.done),
@@ -275,7 +274,6 @@ impl Palette {
             ghost: c(&t.dim),
             reported: c(&t.border_active),
             heuristic: c(&t.working),
-            sel: c(&t.sel),
         }
     }
 
@@ -391,7 +389,7 @@ struct Row {
     link: &'static str,
     /// Drawn dotted: declared policy, never a guess.
     ghost: bool,
-    /// The state the row's mark is drawn from; the orbit frame is picked at
+    /// The state the row's mark is drawn from; the spinner frame is picked at
     /// paint time so animating costs nothing but a redraw.
     mark: String,
     /// A literal mark instead, for the future stubs that have no state.
@@ -1043,7 +1041,7 @@ impl App {
         }
         let mut line = Line::from(spans);
         if on {
-            line = line.style(Style::default().bg(p.sel));
+            line = line.style(Style::default().add_modifier(Modifier::REVERSED));
         }
         line
     }

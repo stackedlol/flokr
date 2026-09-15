@@ -1,10 +1,12 @@
-//! A filter-as-you-type list, and the two things flokr points it at.
+//! A filter-as-you-type list, and the three things flokr points it at.
 //!
 //! The sidebar is for watching; this is for going. Once a swarm is more than a
 //! screenful, "which pane was the one blocked on the migration" is faster typed
 //! than hunted, so `jump` filters every space, tab and agent at once and
-//! switches to the hit. `grab` points the same list at a single agent's
-//! scrollback, to lift a path or a URL back out of it.
+//! switches to the hit. `spaces` points it at the spaces you have and the
+//! projects you don't, so opening one and creating one are the same gesture.
+//! `grab` points it at a single agent's scrollback, to lift a path or a URL
+//! back out of it.
 //!
 //! Drawn with the ratatui already linked for the sidebar, inside a tmux popup,
 //! so there is no fzf dependency to install and it matches flokr's palette.
@@ -15,6 +17,8 @@ use crate::tmux;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::prelude::*;
 use ratatui::widgets::Paragraph;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 pub struct Item {
     /// What the user reads and what the filter matches against.
@@ -55,8 +59,38 @@ pub fn choose(cfg: &Config, title: &str, items: Vec<Item>) -> Result<Option<Stri
     if items.is_empty() {
         return Err("nothing to pick".into());
     }
-    let c = |h: &str| { let (r, g, b) = config::rgb(h); Color::Rgb(r, g, b) };
-    let (text, dim, accent, sel) = (c(&cfg.theme.text), c(&cfg.theme.dim), c(&cfg.theme.accent), c(&cfg.theme.sel));
+    pick(cfg, title, items, None)
+}
+
+/// `choose`, plus a row built out of whatever is typed.
+///
+/// `live` turns the query itself into an item the list never held — a
+/// directory that is not a project yet is still a space worth opening. It is
+/// what stops the picker being a dead end when nothing matches, so an empty
+/// list is allowed here where above it is an error.
+pub fn choose_or_type(
+    cfg: &Config,
+    title: &str,
+    items: Vec<Item>,
+    live: &dyn Fn(&str) -> Option<Item>,
+) -> Result<Option<String>, String> {
+    pick(cfg, title, items, Some(live))
+}
+
+fn pick(
+    cfg: &Config,
+    title: &str,
+    items: Vec<Item>,
+    live: Option<&dyn Fn(&str) -> Option<Item>>,
+) -> Result<Option<String>, String> {
+    let c = |h: &str| config::color(h);
+    let (dim, accent) = (c(&cfg.theme.dim), c(&cfg.theme.accent));
+    // The same ground `_ask` paints, because this is that bar with a list on
+    // top: `bar` is colour 0, the darkest slot in the terminal's own theme,
+    // and `bar_text` its foreground — the cream that sits on that near-black
+    // everywhere else. Every span carries it, so no row shows the pane behind.
+    let text = c(&cfg.theme.bar_text);
+    let ground = Style::default().bg(c(cfg.theme.bar_bg())).fg(text);
 
     let mut term = ratatui::init();
     let mut query = String::new();
@@ -64,39 +98,78 @@ pub fn choose(cfg: &Config, title: &str, items: Vec<Item>) -> Result<Option<Stri
 
     let out = loop {
         // Rank on every keystroke: the lists here are tens of rows, not millions.
+        let typed = live.and_then(|f| f(query.trim()));
         let mut shown: Vec<(&Item, i32)> = items
             .iter()
             .filter_map(|it| score(&format!("{} {}", it.label, it.detail), &query).map(|s| (it, s)))
             .collect();
         shown.sort_by(|a, b| b.1.cmp(&a.1));
+        // The typed row leads: when there is one at all, the user is spelling
+        // out something the list does not hold, and that is what enter means.
+        if let Some(t) = &typed {
+            shown.insert(0, (t, 0));
+        }
         at = at.min(shown.len().saturating_sub(1));
 
         if let Err(e) = term.draw(|f| {
             let area = f.area();
-            let [top, list] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+            // Paint every cell first: a popup opens over a pane, and any cell
+            // left untouched shows that pane through the bar.
+            f.render_widget(Paragraph::new("").style(ground), area);
+            // A command bar, not a box in the middle of the screen: the list
+            // stacks above the line you are typing on, the way a `:` prompt
+            // and its completions do, and the whole thing sits along the
+            // bottom edge where the shell's own cursor already was.
+            let [list, line, foot] = Layout::vertical([
+                Constraint::Fill(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+            ])
+            .areas(area);
+
+            // The list hangs off the prompt rather than off the top of the
+            // popup, so a short list sits right above what you are typing
+            // instead of floating a screen away from it.
+            let h = list.height as usize;
+            let first = at.saturating_sub(h.saturating_sub(1));
+            let vis: Vec<&(&Item, i32)> = shown.iter().skip(first).take(h).collect();
+            let mut rows: Vec<Line> = vec![Line::raw(""); h.saturating_sub(vis.len())];
+            rows.extend(vis.iter().enumerate().map(|(i, (it, _))| {
+                let on = i + first == at;
+                // Reverse, not a filled colour: the highlight has to read
+                // against a palette flokr never sees.
+                let style = if on {
+                    ground.fg(accent).add_modifier(Modifier::REVERSED)
+                } else {
+                    ground
+                };
+                Line::from(vec![
+                    Span::styled(if on { "  › " } else { "    " }, style),
+                    Span::styled(it.label.clone(), style),
+                    Span::styled(format!("  {}", it.detail), ground.fg(dim)),
+                ])
+            }));
+            f.render_widget(Paragraph::new(rows).style(ground), list);
+
+            // A shell's own prompt shape, so typing here feels like typing
+            // anywhere else in the terminal.
             f.render_widget(
                 Paragraph::new(Line::from(vec![
-                    Span::styled(format!("{title} "), Style::default().fg(dim)),
-                    Span::styled(query.clone(), Style::default().fg(accent)),
-                    Span::styled("▏", Style::default().fg(accent)),
-                ])),
-                top,
+                    Span::styled("  ❯ ", ground.add_modifier(Modifier::BOLD)),
+                    Span::styled(query.clone(), ground.fg(accent)),
+                    Span::styled("█", ground.fg(dim)),
+                ]))
+                .style(ground),
+                line,
             );
-            let rows: Vec<Line> = shown
-                .iter()
-                .take(list.height as usize)
-                .enumerate()
-                .map(|(i, (it, _))| {
-                    let on = i == at;
-                    let style = if on { Style::default().fg(accent).bg(sel) } else { Style::default().fg(text) };
-                    Line::from(vec![
-                        Span::styled(if on { "› " } else { "  " }, style),
-                        Span::styled(it.label.clone(), style),
-                        Span::styled(format!("  {}", it.detail), Style::default().fg(dim)),
-                    ])
-                })
-                .collect();
-            f.render_widget(Paragraph::new(rows), list);
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    format!("  {title}  ·  {} of {}    enter  open    esc  cancel", (at + 1).min(shown.len().max(1)), shown.len()),
+                    ground.fg(dim),
+                )))
+                .style(ground),
+                foot,
+            );
         }) {
             break Err(e.to_string());
         }
@@ -125,6 +198,222 @@ pub fn choose(cfg: &Config, title: &str, items: Vec<Item>) -> Result<Option<Stri
 
     ratatui::restore();
     out
+}
+
+/// How many rows the picker for `what` will open with, so the bar that holds it
+/// can be as tall as its list and no taller.
+///
+/// Counted, not built: `jump` reads a screen per pane to label it and `grab`
+/// walks two thousand lines of scrollback, and the bar only needs the number.
+/// `spaces` is the one that repeats work — a walk of the project roots — and it
+/// is a few hundred stats against a bar that is otherwise permanently hand-sized
+/// whatever it holds.
+pub fn rows(cfg: &Config, what: &str) -> usize {
+    match what {
+        "space" => {
+            let sessions = tmux::sessions();
+            let open: Vec<String> =
+                sessions.iter().map(|s| s.path.clone()).filter(|p| !p.is_empty()).collect();
+            // Plus the row for whatever gets typed, which is always available
+            // here and is the whole point of the bar when the list is short.
+            sessions.len() + projects(cfg, &open).len() + 1
+        }
+        "jump" => tmux::sessions().len() + tmux::panes().iter().filter(|p| !p.sidebar).count(),
+        // Scrollback tokens: there are always more than the bar can show.
+        _ => MAX_ROWS,
+    }
+}
+
+/// The most list a bottom bar will show before it starts scrolling. Eight rows
+/// and a prompt and a hint is a bar; much more is a window with a bar in it.
+pub const MAX_ROWS: usize = 8;
+
+// ── spaces ───────────────────────────────────────────────────────────
+
+/// What marks a directory as a project without opening it. `.git` covers
+/// nearly all of them; the rest are for the checkouts that are not repos.
+const MARKERS: [&str; 6] = [".git", "Cargo.toml", "package.json", "go.mod", "pyproject.toml", "Makefile"];
+
+/// `$HOME` back to a `~`: a column of `/Users/someone/` says nothing.
+fn tilde(p: &str) -> String {
+    let home = config::home().to_string_lossy().into_owned();
+    match p.strip_prefix(&home) {
+        Some(rest) => format!("~{rest}"),
+        None => p.to_string(),
+    }
+}
+
+fn is_project(p: &Path) -> bool {
+    MARKERS.iter().any(|m| p.join(m).exists())
+}
+
+/// Where to look for projects: one level up from every directory flokr already
+/// knows. A project sits beside its siblings far more often than not, so the
+/// spaces already open — and the ones in config — are the best map there is of
+/// where the rest of them live, and flokr never has to be told a root.
+fn roots(cfg: &Config, open: &[String]) -> Vec<PathBuf> {
+    let mut seeds: Vec<PathBuf> =
+        cfg.spaces.iter().map(|s| PathBuf::from(config::expand_tilde(&s.path))).collect();
+    seeds.extend(open.iter().map(PathBuf::from));
+    if let Ok(cwd) = std::env::current_dir() {
+        seeds.push(cwd);
+    }
+    let mut out: Vec<PathBuf> = vec![];
+    for s in seeds {
+        if let Some(up) = s.parent().map(Path::to_path_buf) {
+            if up.is_dir() && !out.contains(&up) {
+                out.push(up);
+            }
+        }
+    }
+    // The usual homes for code, for a first run with nothing open to learn from.
+    for name in ["src", "code", "dev", "projects", "Projects", "work", "Developer", "repos"] {
+        let p = config::home().join(name);
+        if p.is_dir() && !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out.truncate(8);
+    out
+}
+
+fn push_project(dir: &Path, found: &mut Vec<(SystemTime, String, String)>, seen: &mut Vec<String>) {
+    let Ok(real) = std::fs::canonicalize(dir) else { return };
+    let path = real.to_string_lossy().into_owned();
+    if seen.contains(&path) {
+        return;
+    }
+    seen.push(path.clone());
+    let at = std::fs::metadata(&real).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+    found.push((at, crate::cli::basename(&path), path));
+}
+
+/// Every project that is not already a space, most recently touched first.
+fn projects(cfg: &Config, open: &[String]) -> Vec<(String, String)> {
+    let mut found: Vec<(SystemTime, String, String)> = vec![];
+    // An open space is a row of its own above; it is not somewhere to create.
+    let mut seen: Vec<String> = open.to_vec();
+    // Config spaces are projects because they were named as such, marker or not.
+    for s in &cfg.spaces {
+        let p = PathBuf::from(config::expand_tilde(&s.path));
+        if p.is_dir() {
+            push_project(&p, &mut found, &mut seen);
+        }
+    }
+    for root in roots(cfg, open) {
+        let Ok(rd) = std::fs::read_dir(&root) else { continue };
+        for e in rd.flatten().take(400) {
+            let p = e.path();
+            if e.file_name().to_string_lossy().starts_with('.') || !p.is_dir() || !is_project(&p) {
+                continue;
+            }
+            push_project(&p, &mut found, &mut seen);
+        }
+    }
+    // Newest first: the project you were last in is the one you most likely
+    // want a space on, and a date is the only ordering a list like this has.
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.truncate(120);
+    found.into_iter().map(|(_, label, path)| (label, path)).collect()
+}
+
+/// Open a space — making it first if it does not exist yet.
+///
+/// Closing one is a key on a row. Opening one was a name and an absolute path
+/// typed blind into a three-row bar, which is a different act with a different
+/// shape, and that asymmetry is what made spaces feel heavy at the one moment
+/// they should not. So there is one gesture: every space there is over every
+/// project there could be, filtered as you type, and enter goes there. Whether
+/// the space existed already is flokr's problem, not a decision to make before
+/// pressing anything.
+pub fn spaces(cfg: &Config) -> Result<(), String> {
+    let sessions = tmux::sessions();
+    let open: Vec<String> =
+        sessions.iter().map(|s| s.path.clone()).filter(|p| !p.is_empty()).collect();
+
+    let mut items: Vec<Item> = sessions
+        .iter()
+        .map(|s| {
+            let branch = status::git_branch(&s.path).unwrap_or_default();
+            let detail = ["open", &branch, &tilde(&s.path)]
+                .iter()
+                .filter(|x| !x.is_empty())
+                .map(|x| x.to_string())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            Item { label: s.label.clone(), detail, value: format!("go:{}", s.name) }
+        })
+        .collect();
+    for (label, path) in projects(cfg, &open) {
+        items.push(Item { label, detail: tilde(&path), value: format!("new:{path}") });
+    }
+
+    // Whatever you typed, as a space. Two shapes, because there are two things
+    // a person types into this bar and only one of them used to be answered:
+    //
+    // a path — a directory nobody listed is still a space, taken whole so one
+    // with a space in the name survives, which the old two-word prompt did not;
+    //
+    // a name — a space called that, on the directory this bar was opened from,
+    // which is what `S` has always meant and what this picker silently ignored.
+    // Typing a name that matched no project left the list empty and enter doing
+    // nothing at all, so the one gesture for making a space could not make one.
+    // The row says which directory it will use, so it is offered rather than
+    // assumed.
+    let here = std::env::current_dir().ok().map(|p| p.to_string_lossy().into_owned());
+    let taken: Vec<String> = sessions.iter().map(|s| s.label.to_lowercase()).collect();
+    let live = |q: &str| -> Option<Item> {
+        if q.is_empty() {
+            return None;
+        }
+        if q.starts_with('/') || q.starts_with('~') || q.starts_with('.') {
+            let real = std::fs::canonicalize(config::expand_tilde(q)).ok()?;
+            if !real.is_dir() {
+                return None;
+            }
+            let path = real.to_string_lossy().into_owned();
+            return Some(Item {
+                label: crate::cli::basename(&path),
+                detail: format!("new · {}", tilde(&path)),
+                value: format!("new:{path}"),
+            });
+        }
+        // A space by that name already exists — its own row is in the list, and
+        // a second one offering to make it again would be a lie.
+        if taken.contains(&q.to_lowercase()) {
+            return None;
+        }
+        let here = here.clone()?;
+        Some(Item {
+            label: q.to_string(),
+            detail: format!("new · {}", tilde(&here)),
+            value: format!("name:{q}\t{here}"),
+        })
+    };
+
+    let Some(hit) = choose_or_type(cfg, "space", items, &live)? else { return Ok(()) };
+    let (what, arg) = hit.split_once(':').ok_or("bad pick")?;
+    let name = match what {
+        // One directory is one space: a path typed out by hand may already have
+        // one under another name, and that is where it should go rather than a
+        // second space stacked on the same tree.
+        "new" => match tmux::sessions().into_iter().find(|s| s.path == arg) {
+            Some(s) => s.name,
+            None => crate::cli::space_new(cfg, &crate::cli::basename(arg), Some(arg))?,
+        },
+        // A name and the directory the bar was opened from, the pair the row
+        // showed. Named spaces stack on one tree happily — that is what a name
+        // is for — so this one does not fold into an existing space the way a
+        // bare path does.
+        "name" => {
+            let (label, path) = arg.split_once('\t').ok_or("bad pick")?;
+            crate::cli::space_new(cfg, label, Some(path))?
+        }
+        _ => arg.to_string(),
+    };
+    // A space you cannot see is the same as one that was never made.
+    tmux::run(&["switch-client", "-t", &format!("{name}:")])?;
+    Ok(())
 }
 
 // ── jump ─────────────────────────────────────────────────────────────

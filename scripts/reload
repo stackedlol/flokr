@@ -1,0 +1,39 @@
+#!/bin/sh
+# Put the code you just changed in front of your hands.
+#
+# flokr is three things at once, and `cargo build` refreshes none of them:
+#
+#   1. a binary on PATH — what you type, and what `cargo install` writes;
+#   2. a generated tmux.conf whose every key binding names that binary by
+#      absolute path, regenerated only when its version stamp goes stale;
+#   3. long-running sidebar panes, each one a copy of the binary as it was at
+#      the moment that pane started.
+#
+# So an edit can be in the source, compiled, and still nowhere near the session
+# you are sitting in — which is exactly how `prefix s` kept opening tmux's own
+# chooser long after the bottom bar had been written. This closes all three:
+# build, install, regenerate the conf (`config reset` sources it into the
+# running server), and respawn every sidebar onto the new image.
+
+set -e
+cd "$(dirname "$0")/.."
+
+cargo install --path . --locked -q
+exe=$(command -v flokr)
+[ -n "$exe" ] || { echo "reload: flokr is not on PATH after install" >&2; exit 1; }
+
+# Rewrites ~/.config/flokr/tmux.conf against the new binary's template and
+# sources it, so the bindings in the attached session change under you.
+"$exe" config reset >/dev/null
+
+# A sidebar respawns onto $exe rather than onto its own recorded start command:
+# the path itself is one of the things that goes stale when the binary moves
+# between target/debug and ~/.cargo/bin.
+n=0
+for id in $(tmux -L flokr list-panes -a -F '#{?@flokr_sidebar,#{pane_id},}' 2>/dev/null); do
+  tmux -L flokr respawn-pane -k -t "$id" "$exe _sidebar"
+  tmux -L flokr set -p -t "$id" @flokr_sidebar 1
+  n=$((n + 1))
+done
+
+echo "reload: $exe  ·  tmux.conf $(sed -n 's/^# flokr-conf: /v/p' "${XDG_CONFIG_HOME:-$HOME/.config}/flokr/tmux.conf")  ·  $n sidebar(s) respawned"

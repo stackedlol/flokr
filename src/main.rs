@@ -1,7 +1,10 @@
 mod cli;
 mod config;
+mod cpu;
 mod dagr;
+mod graph;
 mod icons;
+mod notify;
 mod sidebar;
 mod status;
 mod pick;

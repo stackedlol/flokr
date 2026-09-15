@@ -1,5 +1,6 @@
 //! ~/.config/flokr/config.toml — the only config file. Everything has a default.
 
+use ratatui::style::Color;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -16,26 +17,57 @@ pub struct Config {
     /// Desktop notification when an agent stops working while you are looking
     /// somewhere else. The whole point of a swarm is not watching every pane.
     pub notify: bool,
+    /// Ring as well as show. The banner says which agent; the chime is what
+    /// makes you look at all, which is the part that matters from another room.
+    pub sound: bool,
+    /// One audio file for every alert. Empty means look in
+    /// `~/.config/flokr/sounds/` for `done.*` and `blocked.*`, then fall back
+    /// to whatever chime the OS already ships.
+    pub sound_path: String,
     /// Keep the `auto` snapshot current while the sidebar runs.
     pub autosave: bool,
+    /// The CPU graph under the agents tree. Off leaves the tree the whole pane.
+    pub cpu: bool,
+    /// How many rows of braille the graph gets. Each row is four dots tall, so
+    /// four rows is sixteen steps of vertical resolution — plenty for a strip
+    /// this narrow, and the graph gives its rows back to the tree on a short
+    /// pane whatever this says.
+    pub cpu_height: u16,
     pub agents: BTreeMap<String, Agent>,
     pub spaces: Vec<Space>,
     pub theme: Theme,
 }
 
-/// Colors, as `#rrggbb`. Shared by the sidebar TUI and the generated tmux.conf.
-/// Defaults are the `pastel` theme from the life-os pi vault taken to white:
-/// white accent, white rules and pane borders, faded-white agent logos.
+/// Colors, as ANSI names. Shared by the sidebar TUI and the generated tmux.conf.
+///
+/// There is one mode and it is the terminal's: every value here names a slot in
+/// the terminal's own palette rather than an `#rrggbb`, so flokr is whatever
+/// kitty (or Ghostty, or Terminal.app) is set to and follows it when that
+/// changes. Nothing is filled with a named colour — a block is `reverse`, which
+/// is the only fill that stays legible in a palette flokr cannot see.
+///
+/// Valid values are `default` (the terminal's own foreground), `black`, `red`,
+/// `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, their `bright*`
+/// forms, and `colour0`–`colour255` for the rest of the 256-colour cube.
 #[derive(Deserialize, Debug, Clone)]
 #[serde(default)]
 pub struct Theme {
     pub ink: String,      // near-black, text on light blocks
     pub text: String,     // primary text
-    pub accent: String,   // white: active tab, selected row
+    pub accent: String,   // cream: active tab, selected row
     pub dim: String,      // slate: secondary text
     pub line: String,     // rules in the sidebar
     pub faint: String,    // unfocused tab outlines
     pub panel: String,    // behind the sidebar and the bar; empty = transparent
+    /// The ground under the bottom command bar — every prompt and picker.
+    /// `black` is colour 0, the darkest slot in the terminal's own theme, so
+    /// the bar reads as a bar against the panes above it without flokr naming
+    /// a colour the palette never agreed to. Empty leaves it transparent, the
+    /// way `panel` does, and the bar vanishes into whatever is behind it.
+    pub bar: String,
+    /// The bar's text: the terminal's own foreground, the cream a warm theme
+    /// puts on that same near-black everywhere else.
+    pub bar_text: String,
     pub sel: String,      // selected row background
     pub tab: String,      // inactive tab block
     pub border: String,   // pane border
@@ -48,27 +80,63 @@ pub struct Theme {
     /// out on purpose: the logo says which harness, the state glyph says how
     /// it is doing, and only the state glyph is allowed to carry colour.
     pub icon: String,
+    /// The space and tab an agent runs in, on its own row. Two colours, because
+    /// the pair is read as "which one of these is which" far more often than it
+    /// is read for its text, and colour separates them before the marks do.
+    /// Kept off the four status hues on purpose, so the state glyph still owns
+    /// working/blocked/done/idle and nothing else on the row competes for them.
+    pub space_tag: String,
+    pub tab_tag: String,
+    /// The CPU graph's lines, front to back. The list is the whole control:
+    /// however many colours are named is how many lines the graph draws, with
+    /// the cores split evenly between them, so four names is four lines and one
+    /// name is the machine as a single trace.
+    ///
+    /// The bright slots, because the graph is the one thing in the sidebar that
+    /// is texture rather than text — it has to read as movement at the edge of
+    /// your eye, and the four status hues are already spoken for by the rows
+    /// above it.
+    pub graph: Vec<String>,
 }
 
 impl Default for Theme {
     fn default() -> Self {
         Theme {
-            ink: "#2a2730".into(),
-            text: "#f4f2f5".into(),
-            accent: "#f4f2f5".into(),
-            dim: "#8d8b96".into(),
-            line: "#f4f2f5".into(),
-            faint: "#5f5d66".into(),
+            ink: "black".into(),
+            text: "default".into(),
+            accent: "default".into(),
+            dim: "brightblack".into(),
+            // The chrome is the terminal's foreground, not its dim slot: kitty
+            // draws its own tab bar and rules in the full-strength colour, and
+            // flokr sitting next to it in brightblack is what made it read as
+            // washed out. Only genuinely secondary things get dimmed.
+            line: "default".into(),
+            faint: "brightblack".into(),
+            // Empty means transparent, so the terminal's background shows
+            // through the chrome exactly as it does behind a shell.
             panel: String::new(),
-            sel: "#332f3b".into(),
-            tab: "#2a2730".into(),
-            border: "#f4f2f5".into(),
-            border_active: "#a6d8b0".into(),
-            working: "#e8c9a0".into(),
-            blocked: "#e58b8b".into(),
-            done: "#a6d8b0".into(),
-            idle: "#c5b6e3".into(),
-            icon: "#a8adb9".into(),
+            // Not transparent, unlike `panel`: a prompt opens over a pane, and
+            // a transparent one is that pane with a cursor on it.
+            bar: "black".into(),
+            bar_text: "default".into(),
+            sel: "brightblack".into(),
+            tab: "default".into(),
+            border: "default".into(),
+            border_active: "default".into(),
+            // Status is the one place a named colour earns its keep: these are
+            // the four every palette agrees on, so "working" is the terminal's
+            // yellow whatever that happens to be.
+            working: "yellow".into(),
+            blocked: "red".into(),
+            done: "green".into(),
+            idle: "blue".into(),
+            icon: "brightblack".into(),
+            // The two hues the status four leave unused.
+            space_tag: "magenta".into(),
+            tab_tag: "cyan".into(),
+            graph: ["brightmagenta", "brightyellow", "brightgreen", "brightcyan"]
+                .map(String::from)
+                .to_vec(),
         }
     }
 }
@@ -78,17 +146,58 @@ impl Theme {
     pub fn panel_bg(&self) -> &str {
         if self.panel.is_empty() { "default" } else { &self.panel }
     }
+
+    /// The bottom bar's ground as tmux spells it; `default` is transparent.
+    pub fn bar_bg(&self) -> &str {
+        if self.bar.is_empty() { "default" } else { &self.bar }
+    }
 }
 
 /// `#rrggbb` -> (r, g, b). Falls back to mid-grey on anything unparseable.
-pub fn rgb(hex: &str) -> (u8, u8, u8) {
-    let h = hex.trim().trim_start_matches('#');
-    if h.len() == 6 {
+/// An ANSI colour name as ratatui knows it.
+///
+/// The names match tmux's, so one theme value drives both the TUI and the
+/// generated tmux.conf. `Reset` is the important one: it means "whatever the
+/// terminal already uses", which is how flokr inherits a theme it never sees.
+/// Anything unrecognised falls back to `Reset` rather than inventing a colour.
+pub fn color(name: &str) -> Color {
+    let n = name.trim().to_ascii_lowercase();
+    // A hex value from an older config, or an explicit 256-colour index.
+    if let Some(h) = n.strip_prefix('#') {
         if let Ok(v) = u32::from_str_radix(h, 16) {
-            return ((v >> 16) as u8, (v >> 8) as u8, v as u8);
+            if h.len() == 6 {
+                return Color::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+            }
+        }
+        return Color::Reset;
+    }
+    if let Some(i) = n.strip_prefix("colour").or_else(|| n.strip_prefix("color")) {
+        if let Ok(v) = i.parse::<u8>() {
+            return Color::Indexed(v);
         }
     }
-    (136, 136, 136)
+    match n.as_str() {
+        "default" | "" => Color::Reset,
+        "black" => Color::Black,
+        "red" => Color::Red,
+        "green" => Color::Green,
+        "yellow" => Color::Yellow,
+        "blue" => Color::Blue,
+        "magenta" => Color::Magenta,
+        "cyan" => Color::Cyan,
+        // ANSI 7 is the palette's own "white", which is usually a light grey;
+        // ratatui spells that Gray and reserves White for bright white (15).
+        "white" => Color::Gray,
+        "brightblack" | "gray" | "grey" => Color::DarkGray,
+        "brightred" => Color::LightRed,
+        "brightgreen" => Color::LightGreen,
+        "brightyellow" => Color::LightYellow,
+        "brightblue" => Color::LightBlue,
+        "brightmagenta" => Color::LightMagenta,
+        "brightcyan" => Color::LightCyan,
+        "brightwhite" => Color::White,
+        _ => Color::Reset,
+    }
 }
 
 #[derive(Deserialize, Debug, Clone, Default)]
@@ -112,6 +221,21 @@ animate = true
 icons = "auto"          # agent logos: auto | font | text | none
 default_agent = "claude"
 
+# Alerts. flokr interrupts you exactly once per agent per run of work, and only
+# for an agent it watched work and then watched stop — never for a pane you are
+# looking at, and never for a plain shell or an editor that merely went quiet.
+cpu = true              # the CPU graph under the agents tree
+cpu_height = 4          # rows of braille it gets
+
+notify = true           # desktop banner
+sound = true            # ring as well
+# sound_path = "~/sounds/ding.mp3"   # one file for every alert
+#
+# With no sound_path, flokr plays ~/.config/flokr/sounds/done.<ext> when an
+# agent finishes and blocked.<ext> when one stops on a prompt (mp3, wav, aiff,
+# m4a, ogg or flac; `notification.<ext>` covers both). Drop in whatever you
+# like — flokr ships no audio of its own. `flokr ding` plays the current one.
+
 # Agents are just shell commands (+ optional env). Add your own.
 [agents.claude]
 cmd = "claude"
@@ -133,12 +257,23 @@ CLAUDE_CODE_SUBAGENT_MODEL = "deepseek-flash"
 [agents.hamr]
 cmd = "codehamr"
 
-# Colors (hex), defaulting to the `pastel` theme from the life-os pi vault
-# taken to white.
+# Colors. flokr wears the terminal's own palette, so these are ANSI names —
+# default, black/red/green/yellow/blue/magenta/cyan/white, the bright* forms,
+# or colour0-255 — not hex. Change your terminal theme and flokr follows it.
 # [theme]
-# panel  = "#1e1b24"     # backing for the chrome
-# accent = "#f4f2f5"     # focused tab, selected row
-# icon   = "#a8adb9"     # every agent logo, one faded white
+# panel   = ""             # empty: the terminal's background shows through
+# bar      = "black"        # the bottom command bar: the theme's darkest slot
+# bar_text = "default"      # on the terminal's own foreground, the cream
+# dim     = "brightblack"  # secondary text, rules, pane borders
+# working = "yellow"       # the status colours, in the terminal's own hues
+# blocked = "red"
+# done    = "green"
+# idle    = "blue"
+# space_tag = "magenta"    # the space and tab marks under an agent's row
+# tab_tag   = "cyan"
+# graph = ["brightmagenta", "brightyellow", "brightgreen", "brightcyan"]
+#                          # the CPU graph's lines. As many colours as you name
+#                          # is as many lines it draws, cores split between them.
 
 # Spaces created on first `flokr`. Add more any time with `flokr space new`.
 # [[spaces]]
@@ -154,7 +289,11 @@ impl Default for Config {
             icons: "auto".into(),
             default_agent: "claude".into(),
             notify: true,
+            sound: true,
+            sound_path: String::new(),
             autosave: true,
+            cpu: true,
+            cpu_height: 4,
             agents: BTreeMap::new(),
             spaces: vec![],
             theme: Theme::default(),
