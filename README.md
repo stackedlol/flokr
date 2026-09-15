@@ -18,8 +18,10 @@ agent  = tmux pane         (sidebar, bottom section, with live status)
 The sidebar is a `spaces` section over an `agents` section, split by a rule.
 Space rows read `icon workspace` over `tabs branch`, where `tabs` is one square
 per tab open in that space and the square for the tab you are in is filled. The
-`«` on the `spaces` header collapses the sidebar to a strip of dots; the `»` it
-leaves in the same corner brings it back.
+section's header is drawn by the top bar, in the column over the sidebar, so the
+list starts on the pane's first row instead of two rows below an empty band. The
+`«` up there collapses the sidebar to a strip of dots; the `»` it leaves in the
+same corner brings it back, as does `<` / `>` from the keyboard.
 
 The agents section is [herdr-icon-agent-ui](https://github.com/qintmb/herdr-icon-agent-ui)'s
 tree: `space` → `tab` → agent. An agent's own line is `logo state task`, and
@@ -109,9 +111,12 @@ at the foot of the strip, filling as the machine does, in the same heat colour.
 A platform flokr has no reading for draws nothing at all rather than a flat lie.
 
 The top bar is two rows: tabs across the first, the focused agent and space
-summary on the second. The column over the sidebar is left empty and every row
+summary on the second. The column over the sidebar carries the sidebar's own
+header — `spaces`, and the `«` against the edge — because those two rows are
+taken off the top of the sidebar whether it uses them or not, and every row
 carries the pane edge at the sidebar's boundary column, so the divider runs
-unbroken from the very top of the screen. The chrome is transparent, so a
+unbroken from the very top of the screen. Collapsing the sidebar narrows that
+column with it, and the header becomes the `»` that reopens it. The chrome is transparent, so a
 terminal backdrop shows through; setting `panel` to a colour backs the sidebar
 and the bar with it instead.
 

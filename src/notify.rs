@@ -67,6 +67,9 @@ const BURST: Duration = Duration::from_millis(180);
 const GAP: Duration = Duration::from_millis(1500);
 /// Names still read as names at three. Past that it is a count.
 const NAMES_MAX: usize = 3;
+/// How long a player gets to prove it is going to make a noise. Long enough
+/// that a refused codec has exited, short enough to be inaudible.
+const STARTED: Duration = Duration::from_millis(400);
 
 /// Sound files are looked up by these names, in this order of extension.
 const EXTS: &[&str] = &["mp3", "wav", "aiff", "aif", "m4a", "ogg", "flac"];
@@ -104,24 +107,35 @@ struct Sounds {
     player: Option<String>,
     done: Option<PathBuf>,
     blocked: Option<PathBuf>,
+    /// `notify` — whether a desktop banner is wanted alongside the chime.
+    banner: bool,
+    /// `sound` — whether *any* noise is wanted. Distinguishes "no sound asked
+    /// for" from "asked for and could not be delivered", which is the
+    /// difference between staying quiet and falling back to the bell.
+    wanted: bool,
 }
 
 impl Sounds {
     fn resolve(cfg: &Config) -> Sounds {
+        let base = Sounds { banner: cfg.notify, wanted: cfg.sound, ..Sounds::default() };
         if !cfg.sound {
-            return Sounds::default();
+            return base;
         }
         // An explicit path is the whole answer: one file, both alerts, no
         // searching. That is also how you turn the two chimes back into one.
         if !cfg.sound_path.trim().is_empty() {
             let p = PathBuf::from(config::expand_tilde(cfg.sound_path.trim()));
-            let p = p.exists().then_some(p);
-            return Sounds { player: player(), done: p.clone(), blocked: p };
+            // A sound_path that does not exist is a typo, not a request for
+            // silence: fall through to the search rather than going quiet.
+            if p.is_file() {
+                return Sounds { player: player(), done: Some(p.clone()), blocked: Some(p), ..base };
+            }
         }
         Sounds {
             player: player(),
             done: find(&["done", "notification"]),
             blocked: find(&["blocked", "request", "notification"]),
+            ..base
         }
     }
 
@@ -154,11 +168,18 @@ fn find(stems: &[&str]) -> Option<PathBuf> {
     // Nothing of yours, so fall back to something the OS already ships. Not a
     // choice, just a floor, and one you silence with `sound = false`.
     let stock: &[&str] = if cfg!(target_os = "macos") {
-        &["/System/Library/Sounds/Glass.aiff"]
+        &[
+            "/System/Library/Sounds/Glass.aiff",
+            "/System/Library/Sounds/Ping.aiff",
+            "/System/Library/Sounds/Submarine.aiff",
+            "/System/Library/Sounds/Hero.aiff",
+        ]
     } else {
         &[
             "/usr/share/sounds/freedesktop/stereo/complete.oga",
             "/usr/share/sounds/freedesktop/stereo/bell.oga",
+            "/usr/share/sounds/freedesktop/stereo/message.oga",
+            "/usr/share/sounds/alsa/Front_Center.wav",
         ]
     };
     stock.iter().map(PathBuf::from).find(|p| p.is_file())
@@ -173,7 +194,18 @@ fn player() -> Option<String> {
         // and `aplay` (wav only) last.
         &["paplay", "pw-play", "ffplay", "mpv", "aplay"]
     };
-    want.iter().find(|c| on_path(c)).map(|c| c.to_string())
+    if let Some(c) = want.iter().find(|c| on_path(c)) {
+        return Some(c.to_string());
+    }
+    // `PATH` is whatever the shell that launched this pane happened to export,
+    // and a sidebar respawned by tmux can inherit a very short one. These are
+    // where the players actually live, so look there before giving up.
+    let abs: &[&str] = if cfg!(target_os = "macos") {
+        &["/usr/bin/afplay"]
+    } else {
+        &["/usr/bin/paplay", "/usr/bin/pw-play", "/usr/bin/ffplay", "/usr/bin/mpv", "/usr/bin/aplay"]
+    };
+    abs.iter().find(|p| std::path::Path::new(p).is_file()).map(|p| p.to_string())
 }
 
 fn on_path(cmd: &str) -> bool {
@@ -203,8 +235,10 @@ fn serve(sounds: Sounds, rx: Receiver<(Alert, String)>) {
                 n if n <= NAMES_MAX => a.one(&who.join(", ")),
                 n => a.many(n),
             };
-            if let Some(c) = banner(&line) {
-                kids.push(c);
+            if sounds.banner {
+                if let Some(c) = banner(&line) {
+                    kids.push(c);
+                }
             }
         }
 
@@ -216,9 +250,13 @@ fn serve(sounds: Sounds, rx: Receiver<(Alert, String)>) {
             if let Some(since) = last_sound.map(|t| t.elapsed()).filter(|e| *e < GAP) {
                 std::thread::sleep(GAP - since);
             }
-            if let Some(c) = play(&sounds, a) {
+            // Stamped before the spawn is checked: a bell fallback is still a
+            // noise that just happened, and two of those in the same 20ms is
+            // the same mud as two overlapping chimes.
+            let played = play(&sounds, a);
+            last_sound = Some(Instant::now());
+            if let Some(c) = played {
                 kids.push(c);
-                last_sound = Some(Instant::now());
             }
         }
     }
@@ -267,8 +305,18 @@ fn banner(body: &str) -> Option<Child> {
 
 /// The chime. Falls back to the terminal bell when there is nothing to play it
 /// with, which at least still makes a noise.
+///
+/// Every exit here that is not a spawned player rings the bell instead, because
+/// the one outcome this must never have is the silent one: a missing player, a
+/// sounds directory you emptied, a player that will not spawn, a codec it
+/// refuses the moment it opens the file — all of those look identical from the
+/// chair, and all of them mean an agent finished and nobody told you.
 fn play(sounds: &Sounds, a: Alert) -> Option<Child> {
+    if !sounds.wanted {
+        return None;
+    }
     let (Some(player), Some(path)) = (sounds.player.as_deref(), sounds.path(a)) else {
+        bell();
         return None;
     };
     let mut c = Command::new(player);
@@ -278,7 +326,47 @@ fn play(sounds: &Sounds, a: Alert) -> Option<Child> {
         c.args(["--no-video", "--really-quiet"]);
     }
     c.arg(path);
-    quiet(&mut c).spawn().ok()
+    let mut child = match quiet(&mut c).spawn() {
+        Ok(child) => child,
+        Err(_) => {
+            bell();
+            return None;
+        }
+    };
+    // A player that started is not yet a player that made a sound: a codec it
+    // will not open, or a file that is not really audio, is an instant
+    // non-zero exit and total silence. Watch it just long enough to tell the
+    // two apart — a real chime is still running well past this — and ring the
+    // bell for the corpse. Bounded, and on the delivery thread, so the draw
+    // loop never waits on it.
+    let deadline = Instant::now() + STARTED;
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(st)) if !st.success() => {
+                bell();
+                return None;
+            }
+            // Exited cleanly already: a very short sound, and a real one.
+            Ok(Some(_)) => return None,
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => return None,
+        }
+    }
+    Some(child)
+}
+
+/// `BEL` down the controlling terminal.
+///
+/// Not the sidebar's own stdout: that is a ratatui frame, and a stray byte in
+/// it is a corrupted screen. `/dev/tty` is the pane's pty, so tmux sees the
+/// bell and passes it to whatever terminal is attached — the last resort, and
+/// the only one that needs no file and no player on the box at all.
+fn bell() {
+    use std::io::Write;
+    if let Ok(mut t) = std::fs::OpenOptions::new().write(true).open("/dev/tty") {
+        let _ = t.write_all(b"\x07");
+        let _ = t.flush();
+    }
 }
 
 /// `flokr ding [done|blocked]` — hear exactly what an agent will sound like,
@@ -291,20 +379,29 @@ pub fn test(cfg: &Config, which: &str) -> Result<(), String> {
     };
     let sounds = Sounds::resolve(cfg);
     println!("sounds dir  {}", sounds_dir().display());
-    println!("player      {}", sounds.player.as_deref().unwrap_or("(none found)"));
+    println!("sound       {}", if cfg.sound { "true" } else { "false — no chime will play" });
+    println!("notify      {}", if cfg.notify { "true" } else { "false — no banner will show" });
+    println!("player      {}", sounds.player.as_deref().unwrap_or("(none found — falling back to the terminal bell)"));
+    if !cfg.sound_path.trim().is_empty() {
+        let p = config::expand_tilde(cfg.sound_path.trim());
+        let ok = if std::path::Path::new(&p).is_file() { "" } else { "  (missing — ignored)" };
+        println!("sound_path  {p}{ok}");
+    }
     match sounds.path(a) {
         Some(p) => println!("{:<11} {}", a.tag(), p.display()),
         None => println!("{:<11} (no sound: set sound_path, or drop {}.mp3 in the sounds dir)", a.tag(), a.tag()),
     }
-    if !cfg.notify {
-        println!("\nnotify = false in config.toml — nothing would fire.");
+    if !cfg.alerting() {
+        println!("\nnotify = false and sound = false in config.toml — nothing would fire.");
     }
     let mut kids = vec![];
     if let Some(c) = play(&sounds, a) {
         kids.push(c);
     }
-    if let Some(c) = banner(&a.one("test·agent")) {
-        kids.push(c);
+    if sounds.banner {
+        if let Some(c) = banner(&a.one("test·agent")) {
+            kids.push(c);
+        }
     }
     // Outlive the chime: exiting here kills nothing, but afplay writing to a
     // terminal that has already gone is how a test ends up silent.

@@ -326,6 +326,11 @@ fn dispatch(a: Args) -> Result<(), String> {
             ensure_setup()?;
             focus(a.opts.get("-t").map(String::as_str))
         }
+        // The « / » in the bar over the sidebar.
+        "_side" => {
+            ensure_setup()?;
+            toggle_side(a.opts.get("-t").map(String::as_str))
+        }
         // The bindings for the pickers, which have to be measured before they
         // are opened. See `pick_popup`.
         "_popup" => {
@@ -374,7 +379,7 @@ pub fn ensure_setup() -> Result<Config, String> {
 /// file has to pick up. `ensure_setup` rewrites anything older, because a conf
 /// that predates a feature silently disables it — the tab strip and tab naming
 /// both live in there. Hand edits survive as long as the stamp is current.
-const CONF_VERSION: u32 = 10;
+const CONF_VERSION: u32 = 11;
 
 /// The flokr binary, quoted for a shell command line.
 pub fn exe_quoted() -> String {
@@ -415,6 +420,62 @@ fn tab_strip(cfg: &Config) -> String {
         t.panel_bg()
     );
     format!("#{{W:{off},{on}}}")
+}
+
+/// The sidebar's header, drawn in the bar's own top row.
+///
+/// tmux gives the status bar the top two rows of the screen, which used to mean
+/// two empty rows above a sidebar whose header then started below them. The
+/// header lives up here instead: the name on the left, the « that shuts the
+/// sidebar against the pane edge, and the list starting on the sidebar's very
+/// first row. `@flokr_shut` is the sidebar's own word for how wide it is now —
+/// a window option, so the bar can read it from whichever pane is active — and
+/// a shut sidebar is four columns holding nothing but the » that reopens it.
+///
+/// Both branches are exactly as wide as the pane beneath them, so `{{EDGE}}`
+/// lands on the pane edge either way. One attribute per `#[]`: a comma inside
+/// a `#{?a,b,c}` branch ends the branch.
+fn side_head(cfg: &Config) -> String {
+    format!("#{{?@flokr_shut,{},{}}}", side_shut(&cfg.theme), side_open(cfg))
+}
+
+/// Open: the name, and the « against the pane edge. `sidebar_width` columns.
+fn side_open(cfg: &Config) -> String {
+    let t = &cfg.theme;
+    let name = " spaces";
+    // " « " is the click target — three columns, the same reach the mark had
+    // when it was drawn in the pane.
+    let gap = (cfg.sidebar_width as usize).saturating_sub(name.chars().count() + 3);
+    format!(
+        "#[fg={}]#[bg={}]#[bold]{name}#[nobold]{}{}",
+        t.text,
+        t.panel_bg(),
+        " ".repeat(gap),
+        toggle(t, "\u{ab}")
+    )
+}
+
+/// Shut: the width of the strip, holding the » that reopens it.
+fn side_shut(t: &config::Theme) -> String {
+    let pad = (crate::sidebar::COLLAPSED_W as usize).saturating_sub(3);
+    format!("#[bg={}]{}{}", t.panel_bg(), toggle(t, "\u{bb}"), " ".repeat(pad))
+}
+
+/// The blank column over the sidebar on the bar's second row, tracking the
+/// same width so the divider under it stays on the pane edge.
+fn side_pad(cfg: &Config) -> String {
+    let (shut, open) = (crate::sidebar::COLLAPSED_W as usize, cfg.sidebar_width as usize);
+    format!("#{{?@flokr_shut,{},{}}}", " ".repeat(shut), " ".repeat(open))
+}
+
+/// The « / » itself: a range, so a click on it reaches `_side`.
+fn toggle(t: &config::Theme, glyph: &str) -> String {
+    format!(
+        "#[range=user|side]#[fg={}]#[bg={}] {glyph} #[norange]#[fg=default]#[bg={}]",
+        t.dim,
+        t.panel_bg(),
+        t.panel_bg()
+    )
 }
 
 /// A clickable button on the strip, styled like herdr's scroll and new-tab keys.
@@ -470,9 +531,9 @@ fn tab_menu() -> String {
 
 fn write_tmux_conf(cfg: &Config) -> Result<(), String> {
     let t = &cfg.theme;
-    // The column over the sidebar is left blank and the pane edge is drawn at
-    // the sidebar's boundary column, so the divider carries on up through the
-    // bar to the very top of the screen.
+    // The column over the sidebar carries the sidebar's own header, and the
+    // pane edge is drawn at the sidebar's boundary column, so the divider
+    // carries on up through the bar to the very top of the screen.
     let add = format!("{}{}", button(t, "addtab", "+"), button(t, "deltab", "\u{2212}"));
     let text = format!(
         "# flokr-exe: {}\n# flokr-conf: {CONF_VERSION}\n{}",
@@ -484,7 +545,8 @@ fn write_tmux_conf(cfg: &Config) -> Result<(), String> {
         .replace("{{TABMENU}}", &tab_menu())
         .replace("{{EXE}}", &exe())
         .replace("{{CONF}}", &tmux::conf_path().to_string_lossy())
-        .replace("{{SIDEPAD}}", &" ".repeat(cfg.sidebar_width as usize))
+        .replace("{{SIDEHEAD}}", &side_head(cfg))
+        .replace("{{SIDEPAD}}", &side_pad(cfg))
         .replace("{{EDGE}}", &format!("#[fg={}]#[bg={}]{}", t.border, t.panel_bg(), '\u{2502}'))
         .replace("{{INK}}", &t.ink)
         .replace("{{TEXT}}", &t.text)
@@ -995,6 +1057,25 @@ pub fn pick_popup(cfg: &Config, what: &str, target: Option<&str>) -> Result<(), 
     tmux::run(&args).map(|_| ())
 }
 
+/// Shut or reopen the sidebar of this tab, from the mark in the bar above it.
+///
+/// The sidebar owns the state — it resizes itself, redraws at its new width and
+/// records which way it is — so the click presses the key it would have pressed
+/// rather than setting anything itself. One source of truth, and no second
+/// place to keep the width in step.
+fn toggle_side(target: Option<&str>) -> Result<(), String> {
+    let p = resolve_any(target)?;
+    let side = tmux::panes()
+        .into_iter()
+        .find(|x| x.window_id == p.window_id && x.sidebar)
+        .ok_or("no sidebar in this tab")?;
+    let shut = tmux::run(&["display-message", "-p", "-t", &side.pane_id, "#{@flokr_collapsed}"])
+        .map(|s| s.trim() == "1")
+        .unwrap_or(false);
+    let key = if shut { ">" } else { "<" };
+    tmux::run(&["send-keys", "-l", "-t", &side.pane_id, key]).map(|_| ())
+}
+
 fn focus(target: Option<&str>) -> Result<(), String> {
     let p = resolve_any(target)?;
     if p.sidebar {
@@ -1167,5 +1248,44 @@ fn ask(what: &str) -> Result<(), String> {
             Ok(())
         }
         _ => Err(format!("unknown prompt '{what}'")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Everything the bar draws over the sidebar is as wide as the pane under
+    /// it, so the divider that follows lands on the pane edge — open or shut.
+    fn plain(fmt: &str) -> String {
+        let mut out = String::new();
+        let mut rest = fmt;
+        while let Some(i) = rest.find("#[") {
+            out.push_str(&rest[..i]);
+            rest = match rest[i..].find(']') {
+                Some(j) => &rest[i + j + 1..],
+                None => "",
+            };
+        }
+        out.push_str(rest);
+        out
+    }
+
+    #[test]
+    fn the_bar_over_the_sidebar_is_the_sidebars_width() {
+        let cfg = Config::default();
+        let w = cfg.sidebar_width as usize;
+        assert_eq!(plain(&side_open(&cfg)).chars().count(), w, "{:?}", plain(&side_open(&cfg)));
+        assert_eq!(plain(&side_shut(&cfg.theme)).chars().count(), crate::sidebar::COLLAPSED_W as usize);
+        // The pad on the second row tracks the same two widths.
+        let pad = side_pad(&cfg);
+        assert!(pad.contains(&" ".repeat(w)) && pad.contains(&" ".repeat(crate::sidebar::COLLAPSED_W as usize)));
+    }
+
+    #[test]
+    fn the_header_ends_on_the_mark_that_shuts_it() {
+        let open = plain(&side_open(&Config::default()));
+        assert!(open.starts_with(" spaces"), "{open:?}");
+        assert!(open.ends_with(" \u{ab} "), "{open:?}");
     }
 }

@@ -14,11 +14,12 @@ pub struct Config {
     /// Agent logos: "auto" (font when installed), "font", "text", "none".
     pub icons: String,
     pub default_agent: String,
-    /// Desktop notification when an agent stops working while you are looking
-    /// somewhere else. The whole point of a swarm is not watching every pane.
+    /// Desktop notification when an agent stops working. The whole point of a
+    /// swarm is not watching every pane — including the one in front of you.
     pub notify: bool,
     /// Ring as well as show. The banner says which agent; the chime is what
     /// makes you look at all, which is the part that matters from another room.
+    /// Independent of `notify`: silencing the banners leaves the chime alone.
     pub sound: bool,
     /// One audio file for every alert. Empty means look in
     /// `~/.config/flokr/sounds/` for `done.*` and `blocked.*`, then fall back
@@ -222,19 +223,24 @@ icons = "auto"          # agent logos: auto | font | text | none
 default_agent = "claude"
 
 # Alerts. flokr interrupts you exactly once per agent per run of work, and only
-# for an agent it watched work and then watched stop — never for a pane you are
-# looking at, and never for a plain shell or an editor that merely went quiet.
+# for an agent it watched work and then watched stop — never for a plain shell
+# or an editor that merely went quiet. Which tab you happen to be in does not
+# come into it: tmux cannot tell a pane you are reading from one buried behind
+# a browser, so the tab you are "in" is where the ding matters most.
 cpu = true              # the CPU graph under the agents tree
 cpu_height = 4          # rows of braille it gets
 
 notify = true           # desktop banner
-sound = true            # ring as well
+sound = true            # ring as well — independent of notify, not a sub-switch
 # sound_path = "~/sounds/ding.mp3"   # one file for every alert
 #
 # With no sound_path, flokr plays ~/.config/flokr/sounds/done.<ext> when an
 # agent finishes and blocked.<ext> when one stops on a prompt (mp3, wav, aiff,
 # m4a, ogg or flac; `notification.<ext>` covers both). Drop in whatever you
-# like — flokr ships no audio of its own. `flokr ding` plays the current one.
+# like — flokr ships no audio of its own. `flokr ding` plays the current one
+# and prints every file and player it resolved, which is where to look first if
+# a chime ever goes missing. With no file and no player it falls back to the
+# terminal bell, so `sound = true` is never silent.
 
 # Agents are just shell commands (+ optional env). Add your own.
 [agents.claude]
@@ -305,6 +311,16 @@ impl Config {
     /// The agents shipped in DEFAULT_TOML (used when a config has no [agents]).
     pub fn builtin() -> Config {
         toml::from_str(DEFAULT_TOML).expect("default config parses")
+    }
+
+    /// Is there anything to deliver at all?
+    ///
+    /// `notify` and `sound` are two independent answers to "how", not a switch
+    /// and its sub-switch: turning the banners off to stop macOS stacking them
+    /// in Notification Centre should leave you the chime, which is the half
+    /// that works from another room.
+    pub fn alerting(&self) -> bool {
+        self.notify || self.sound
     }
 }
 

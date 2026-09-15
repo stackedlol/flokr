@@ -4,6 +4,11 @@
 //! `icon workspace` over `tabs branch`, where `tabs` is one square per tab open
 //! in that space and the square for the tab you are sitting in is filled.
 //!
+//! The spaces section has no header of its own in here: the status bar takes
+//! the top two rows of the screen, so it draws `spaces` and the « that shuts
+//! the sidebar in the column it leaves over this pane, and the list starts on
+//! row zero rather than under a band of empty bar. See `cli::side_head`.
+//!
 //! The agents section is herdr-icon-agent-ui's tree: `space` → `tab` → agent.
 //! An agent's own line is `logo state task`, and under it hang the space and
 //! tab it runs in, off the elbows a directory tree uses: `├─▣ space` over
@@ -149,9 +154,10 @@ struct Areas {
 }
 
 impl Areas {
-    /// The rows of a section that hold its list, below its two-line header.
-    fn body(r: Rect) -> Rect {
-        Rect { y: r.y + SECTION_TOP, height: r.height.saturating_sub(SECTION_TOP), ..r }
+    /// The rows of a section that hold its list, below its header, if it has
+    /// one in the pane at all — the spaces header lives up in the top bar.
+    fn body(r: Rect, top: u16) -> Rect {
+        Rect { y: r.y + top, height: r.height.saturating_sub(top), ..r }
     }
 }
 
@@ -260,11 +266,18 @@ impl Palette {
 
 /// Each section opens with its name and a blank line before its rows.
 const SECTION_TOP: u16 = 2;
+/// The spaces section opens with neither. Its header — the name and the « that
+/// closes the sidebar — is drawn by the top bar, in the column tmux leaves over
+/// this pane, so the two rows the bar takes off the top of the screen carry the
+/// header instead of sitting empty above one. The list starts on row zero.
+const SPACE_TOP: u16 = 0;
 /// The most squares a tab counter ever draws. Past a dozen the array has
 /// stopped being countable at a glance, and the number it rolls into says the
 /// same thing in less room.
 const TAB_MARKS_MAX: usize = 12;
-const COLLAPSED_W: u16 = 4;
+/// A shut sidebar, in columns. The top bar draws its header at this width too,
+/// so the divider under the bar keeps meeting the pane edge.
+pub const COLLAPSED_W: u16 = 4;
 /// The rule and the header the CPU graph carries over its own rows.
 const CPU_TOP: u16 = 2;
 /// Rows the agents tree has to keep before the graph is allowed any: its
@@ -385,6 +398,56 @@ impl Watch {
     }
 }
 
+/// What one poll of one pane changes: the marks, the drawn status, the ring.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Outcome {
+    clear_done: bool,
+    clear_alert: bool,
+    set_done: bool,
+    /// Draw this pane as `Done` — it stopped while you were somewhere else.
+    held: bool,
+    ring: Option<Alert>,
+}
+
+/// Decide a poll, given only what the poll knows.
+///
+/// Split out of `refresh` because the interesting half of it is a decision and
+/// the rest is four `tmux set-option` calls, and a decision that reaches the
+/// user as a noise in a room is worth being able to test without a tmux server.
+///
+/// `on_screen` decides the *badge*, and deliberately not the ring. tmux calls a
+/// pane viewed when its session has a client and its window is active, which
+/// for one window in one session is always — terminal buried behind a browser
+/// and screen asleep included. Gating the sound on that made it unreachable for
+/// the setup almost everyone runs, which is the whole reason the chime seemed
+/// not to work: the ding you want most is for the agent in the tab you are
+/// already sitting in, having long since stopped watching it. tmux cannot know
+/// where your eyes are, so it does not get a vote on whether you are told.
+fn decide(on_screen: bool, settled: Option<Status>, raw: Status, done: bool) -> Outcome {
+    match settled {
+        // A fresh run of work retires everything said about the last one. Held
+        // marks are about work that ended; this pane is working, so there is
+        // nothing held and nothing to repeat.
+        Some(Status::Working) => Outcome { clear_done: true, clear_alert: true, ..Outcome::default() },
+        // A run just closed, and `step` closes one exactly once — so this is
+        // the single moment this run has, whoever is looking at what.
+        Some(rest) => {
+            let ring = Some(if rest == Status::Blocked { Alert::Blocked } else { Alert::Done });
+            // The badge means "stopped while you were elsewhere", so a pane on
+            // screen has nothing to hold for you.
+            if on_screen {
+                return Outcome { clear_done: true, ring, ..Outcome::default() };
+            }
+            let idle = rest == Status::Idle;
+            Outcome { set_done: idle, held: idle, ring, ..Outcome::default() }
+        }
+        // Nothing became true this poll. Keep showing a held mark, or drop one
+        // the moment you are actually in front of the pane it was held for.
+        None if on_screen => Outcome { clear_done: true, clear_alert: true, ..Outcome::default() },
+        None => Outcome { held: done && raw == Status::Idle, ..Outcome::default() },
+    }
+}
+
 struct App {
     cfg: Config,
     pal: Palette,
@@ -433,7 +496,7 @@ impl App {
             self.my_session = me.session.clone();
         }
         self.self_heal(&sessions, &panes);
-        let lead = self.cfg.notify && self.leads(&panes);
+        let lead = self.cfg.alerting() && self.leads(&panes);
 
         let now = Instant::now();
         let mut agents: Vec<AgentRow> = vec![];
@@ -456,42 +519,24 @@ impl App {
             let settled = self.settle(&p.pane_id, raw);
             let mut st = raw;
             // done: finished while nobody was looking, until looked at
-            match (p.viewed(), settled) {
-                // On screen. Whatever this pane was holding for you, you have
-                // seen it, and a run you watched end must not ring later.
-                (true, _) => {
-                    if p.done { tmux::unset_pane_opt(&p.pane_id, "@flokr_done"); }
-                    if !p.alert.is_empty() { tmux::unset_pane_opt(&p.pane_id, "@flokr_alert"); }
-                }
-                // A fresh run of work retires everything said about the last
-                // one. Held marks are about work that ended; this pane is
-                // working, so there is nothing held and nothing to repeat.
-                (false, Some(Status::Working)) => {
-                    if p.done { tmux::unset_pane_opt(&p.pane_id, "@flokr_done"); }
-                    if !p.alert.is_empty() { tmux::unset_pane_opt(&p.pane_id, "@flokr_alert"); }
-                }
-                (false, Some(rest)) => {
-                    if rest == Status::Idle {
-                        if !p.done { tmux::set_pane_opt(&p.pane_id, "@flokr_done", "1"); }
-                        st = Status::Done;
-                    }
-                    let a = if rest == Status::Blocked { Alert::Blocked } else { Alert::Done };
-                    self.ring(p, a, &kind, &sessions, lead);
-                    // Every sidebar says it, not only the one holding the
-                    // bell: the message lands on the pane you are actually
-                    // looking at, and `c` from there is the shortest path to
-                    // whatever just stopped. `step` closes a run exactly once,
-                    // so this is one line per run rather than one per poll.
-                    if status::is_known(&kind) {
-                        let who = cli::display_name(p, &sessions);
-                        self.say(match a {
-                            Alert::Blocked => format!("{who} needs you · c"),
-                            Alert::Done => format!("{who} finished · c"),
-                        });
-                    }
-                }
-                (false, None) => {
-                    if p.done && raw == Status::Idle { st = Status::Done; }
+            let act = decide(p.viewed(), settled, raw, p.done);
+            if act.clear_done && p.done { tmux::unset_pane_opt(&p.pane_id, "@flokr_done"); }
+            if act.clear_alert && !p.alert.is_empty() { tmux::unset_pane_opt(&p.pane_id, "@flokr_alert"); }
+            if act.set_done && !p.done { tmux::set_pane_opt(&p.pane_id, "@flokr_done", "1"); }
+            if act.held { st = Status::Done; }
+            if let Some(a) = act.ring {
+                self.ring(p, a, &kind, &sessions, lead);
+                // Every sidebar says it, not only the one holding the bell:
+                // the message lands on the pane you are actually looking at,
+                // and `c` from there is the shortest path to whatever just
+                // stopped. `step` closes a run exactly once, so this is one
+                // line per run rather than one per poll.
+                if status::is_known(&kind) {
+                    let who = cli::display_name(p, &sessions);
+                    self.say(match a {
+                        Alert::Blocked => format!("{who} needs you · c"),
+                        Alert::Done => format!("{who} finished · c"),
+                    });
                 }
             }
             agents.push(AgentRow {
@@ -780,8 +825,22 @@ impl App {
     fn set_collapsed(&mut self, on: bool) {
         self.collapsed = on;
         tmux::set_pane_opt(&self.me, "@flokr_collapsed", if on { "1" } else { "0" });
+        self.tell_bar();
         let _ = tmux::run(&["resize-pane", "-t", &self.me, "-x", &self.width().to_string()]);
         self.last_resize = Instant::now();
+    }
+
+    /// Tell the top bar how wide this sidebar is, and which way its toggle
+    /// points. The bar draws the sidebar's header in the column it leaves over
+    /// this pane, so it has to know when the pane under that column shrank to a
+    /// strip — otherwise the header hangs over the main pane and the divider
+    /// that runs down from the bar stops meeting the pane edge. A window
+    /// option, not a pane one: the bar is drawn against whichever pane is
+    /// active, which is usually not this one.
+    fn tell_bar(&self) {
+        if !self.my_window.is_empty() {
+            tmux::set_window_opt(&self.my_window, "@flokr_shut", if self.collapsed { "1" } else { "0" });
+        }
     }
 
 
@@ -965,12 +1024,12 @@ impl App {
     /// against a short list. A longer list of spaces pushes it down as far as
     /// two thirds, which still leaves the agents somewhere to go.
     fn geom(area: Rect, spaces: usize, cpu: u16) -> Areas {
-        let want = SECTION_TOP + (spaces as u16 * 2);
+        let want = SPACE_TOP + (spaces as u16 * 2);
         // The footer sits below the spaces, so the rule lands one row past
         // this; back the row off to put the rule itself on the midpoint.
         let middle = (area.height / 2).saturating_sub(1);
         // max() keeps the range valid — and the clamp from panicking — when the
-        // pane is too short to give the section even its header.
+        // pane is too short to give the section even a row of its own.
         let ceiling = (area.height * 2 / 3).max(SECTION_TOP);
         let top = want.max(middle).clamp(SECTION_TOP, ceiling);
         // The graph asks for its rows plus a rule and a header, and it is the
@@ -1029,18 +1088,13 @@ impl App {
             return;
         }
 
-        if row == a.spaces.y {
-            // The « on the `spaces` header, at the right edge.
-            if col + 3 >= w {
-                self.set_collapsed(true);
-            }
-        } else if row == a.footer.y {
+        if row == a.footer.y {
             if col < 5 {
                 self.open(Overlay::New);
             } else if col + 6 >= w {
                 self.open(Overlay::Menu);
             }
-        } else if let Some(i) = body_index(a.spaces, row, SECTION_TOP) {
+        } else if let Some(i) = body_index(a.spaces, row, SPACE_TOP) {
             // Space rows are two lines tall; agent rows are one.
             let i = i / 2 + self.space_scroll;
             if i < self.spaces.len() {
@@ -1110,13 +1164,13 @@ impl App {
         };
 
         // ── spaces ──────────────────────────────────────────────────
-        let body = Areas::body(a.spaces);
+        let body = Areas::body(a.spaces, SPACE_TOP);
         let rows = body.height as usize / 2;
         self.space_scroll = scroll_to(self.space_scroll, self.sel.min(self.spaces.len().saturating_sub(1)), rows);
-        // The collapse mark rides the first header, opposite the section name:
-        // the control that hides the sidebar sits at the top of it, where the
-        // eye already is on the way in, rather than at the far bottom corner.
-        let mut out: Vec<Line> = vec![split(" spaces", "« ", head, dim), Line::raw("")];
+        // No header line: the bar above the pane carries it, so the first
+        // space sits on the first row of the sidebar rather than two rows down
+        // from a band of empty bar.
+        let mut out: Vec<Line> = vec![];
         for (i, s) in self.spaces.iter().enumerate().skip(self.space_scroll).take(rows) {
             let on = i == self.sel;
             let name = Style::default().fg(if on { p.accent } else { p.text }).add_modifier(bold);
@@ -1170,7 +1224,7 @@ impl App {
         paint(f, a.rule, vec![Line::from(Span::styled("─".repeat(w), rule))]);
 
         // ── agents: the space → tab → agent tree ────────────────────
-        let body = Areas::body(a.agents);
+        let body = Areas::body(a.agents, SECTION_TOP);
         let rows = body.height as usize;
         let a_sel = self.sel.checked_sub(self.spaces.len());
         // Pull the tail of the selected block into view first, then its head,
@@ -1305,7 +1359,7 @@ impl App {
         // ── bottom line: what just happened ─────────────────────────
         // Typing happens in the full-width bar now, so this row only ever
         // reports. The keys live behind `?`, and the « that used to share this
-        // line now sits on the `spaces` header.
+        // line now sits in the bar overhead, over the sidebar's own column.
         let bottom: Line = {
             let text = match &self.msg {
                 Some((m, at)) if at.elapsed() < Duration::from_secs(4) => format!(" {m}"),
@@ -1439,8 +1493,8 @@ impl App {
         f.render_widget(Paragraph::new(lines).style(p.base()), rect);
     }
 
-    /// Collapsed: a » to reopen on the top row, where the « that closed it was,
-    /// and under it the status dots, spaces over agents.
+    /// Collapsed: the status dots, spaces over agents. The » that reopens it
+    /// sits in the bar overhead, where the « that closed it was.
     fn draw_collapsed(&self, f: &mut Frame, area: Rect) {
         let p = &self.pal;
         let ms = self.cfg.animate.then(icons::now_ms);
@@ -1456,9 +1510,7 @@ impl App {
                 Span::styled(Palette::glyph(st, ms), Style::default().fg(p.of(st))),
             ])
         };
-        let mut lines: Vec<Line> =
-            vec![Line::from(Span::styled(" »", Style::default().fg(p.dim))), Line::raw("")];
-        lines.extend(self.spaces.iter().map(|s| dot(s.agg, s.waiting)));
+        let mut lines: Vec<Line> = self.spaces.iter().map(|s| dot(s.agg, s.waiting)).collect();
         lines.push(Line::raw(""));
         lines.extend(self.agents.iter().map(|a| dot(Some(a.status), a.waiting())));
         let h = area.height;
@@ -1687,7 +1739,7 @@ pub fn run(cfg: Config) -> Result<(), String> {
     };
     // One thread, started before the first poll, so the first agent to finish
     // does not pay for resolving a player and a sound file.
-    if app.cfg.notify {
+    if app.cfg.alerting() {
         app.notifier = Some(Notifier::start(&app.cfg));
     }
     // A first reading before the first frame: usage is the difference between
@@ -1698,6 +1750,9 @@ pub fn run(cfg: Config) -> Result<(), String> {
     // Claim the configured width straight away, so a changed `sidebar_width`
     // lands on every tab as its sidebar comes back rather than at the next resize.
     let _ = tmux::run(&["resize-pane", "-t", &app.me, "-x", &app.width().to_string()]);
+    // And say so overhead: a sidebar that comes back collapsed needs the bar to
+    // draw the strip's header rather than the open one's.
+    app.tell_bar();
 
     let mut term = ratatui::init();
     let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
@@ -1875,6 +1930,58 @@ mod tests {
     fn a_glance_of_work_is_not_a_run() {
         // One poll of a spinner is a pane mid-redraw, not an agent working.
         assert!(rings(&[Idle, W, Idle, Idle, Idle, Idle]).is_empty());
+    }
+
+    #[test]
+    fn a_pane_on_screen_still_rings() {
+        // The regression this whole thing existed to have: tmux calls a pane
+        // viewed whenever its session has a client and its window is active,
+        // which for one window in one session is *always*. Gating the ring on
+        // that meant the chime never fired for the setup almost everyone runs.
+        let seen = decide(true, Some(Status::Idle), Status::Idle, false);
+        assert_eq!(seen.ring, Some(Alert::Done));
+        let away = decide(false, Some(Status::Idle), Status::Idle, false);
+        assert_eq!(away.ring, Some(Alert::Done));
+    }
+
+    #[test]
+    fn a_pane_on_screen_still_rings_when_blocked() {
+        assert_eq!(decide(true, Some(Status::Blocked), Status::Blocked, false).ring, Some(Alert::Blocked));
+    }
+
+    #[test]
+    fn only_the_badge_depends_on_where_you_are_looking() {
+        // Looking at it: nothing to hold, so no mark and nothing drawn as done.
+        let seen = decide(true, Some(Status::Idle), Status::Idle, false);
+        assert!(!seen.set_done && !seen.held && seen.clear_done);
+        // Elsewhere: hold it, and draw it, until you come back.
+        let away = decide(false, Some(Status::Idle), Status::Idle, false);
+        assert!(away.set_done && away.held);
+    }
+
+    #[test]
+    fn a_held_mark_survives_quiet_polls_and_dies_on_arrival() {
+        // Idle, marked, nobody looking: keep drawing it as done, silently.
+        let quiet = decide(false, None, Status::Idle, true);
+        assert_eq!(quiet, Outcome { held: true, ..Outcome::default() });
+        // You walked in. The mark has said its piece.
+        let arrived = decide(true, None, Status::Idle, true);
+        assert!(arrived.clear_done && arrived.clear_alert && !arrived.held);
+    }
+
+    #[test]
+    fn a_new_run_of_work_never_rings_and_clears_the_last_one() {
+        let out = decide(false, Some(Status::Working), Status::Working, true);
+        assert_eq!(out, Outcome { clear_done: true, clear_alert: true, ..Outcome::default() });
+    }
+
+    #[test]
+    fn a_poll_that_settled_nothing_rings_nothing() {
+        for on_screen in [true, false] {
+            for raw in [Status::Working, Status::Idle, Status::Blocked] {
+                assert!(decide(on_screen, None, raw, false).ring.is_none());
+            }
+        }
     }
 
     #[test]

@@ -129,14 +129,19 @@ pub fn panes() -> Vec<Pane> {
     let fmt = [
         "#{session_name}", "#{session_attached}", "#{window_id}", "#{window_index}", "#{window_active}", "#{window_name}",
         "#{pane_id}", "#{pane_active}", "#{pane_current_command}", "#{pane_current_path}", "#{pane_title}",
-        "#{pane_width}", "#{pane_height}", "#{@flokr_name}", "#{@flokr_agent}", "#{@flokr_sidebar}", "#{@flokr_done}", "#{@flokr_tidied}", "#{@flokr_dagr}", "#{@flokr_alert}",
+        "#{pane_width}", "#{pane_height}", "#{@flokr_name}", "#{@flokr_agent}", "#{@flokr_sidebar}", "#{@flokr_done}", "#{@flokr_tidied}", "#{@flokr_dagr}", "#{@flokr_alert}", "#{pane_dead}",
     ]
     .join("\t");
     let Ok(out) = run(&["list-panes", "-a", "-F", &fmt]) else { return vec![] };
     out.lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split(SEP).collect();
-            if f.len() < 20 { return None; }
+            if f.len() < 21 { return None; }
+            // A pane whose process has exited but that tmux is still holding
+            // open (`remain-on-exit`) is a corpse with all of flokr's options
+            // still set on it. Left in the roster it is a sidebar that holds
+            // the bell and never rings it, and an agent that can never finish.
+            if f[20] == "1" { return None; }
             Some(Pane {
                 session: f[0].to_string(),
                 attached: f[1] != "0",
