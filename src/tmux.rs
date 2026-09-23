@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::OnceLock;
 
 pub const SOCKET: &str = "flokr";
 
@@ -9,11 +10,43 @@ pub fn conf_path() -> PathBuf {
     crate::config::dir().join("tmux.conf")
 }
 
+/// Where `tmux` is, found once. A bare program name makes every spawn walk
+/// `$PATH` again — a stat per directory, a dozen directories, once a second
+/// per sidebar per call — for an answer that never changes. Anything that
+/// stops it resolving falls back to the bare name, which is what it was.
+fn bin() -> &'static std::ffi::OsStr {
+    static BIN: OnceLock<std::ffi::OsString> = OnceLock::new();
+    BIN.get_or_init(|| {
+        std::env::var_os("PATH")
+            .and_then(|path| {
+                std::env::split_paths(&path)
+                    .map(|d| d.join("tmux"))
+                    .find(|p| p.is_file())
+                    .map(std::path::PathBuf::into_os_string)
+            })
+            .unwrap_or_else(|| "tmux".into())
+    })
+}
+
+/// The config path, made once for the same reason: it is an env lookup and
+/// a couple of allocations per spawn otherwise, and it does not change.
+fn conf() -> &'static PathBuf {
+    static CONF: OnceLock<PathBuf> = OnceLock::new();
+    CONF.get_or_init(conf_path)
+}
+
 fn base() -> Command {
-    let mut c = Command::new("tmux");
-    c.arg("-L").arg(SOCKET).arg("-f").arg(conf_path());
+    let mut c = Command::new(bin());
+    c.arg("-L").arg(SOCKET).arg("-f").arg(conf());
     c
 }
+
+/// A mark no pane ever prints, for splitting the output of several commands
+/// sent to the server in one client. Sending them together is the difference
+/// between one process and five: the client's fork, exec, socket connect
+/// and teardown is the whole cost of a tmux command, and the sidebar pays it
+/// once a second for every pane it watches.
+const MARK: &str = "\u{1}flokr\u{1}";
 
 pub fn run<S: AsRef<str>>(args: &[S]) -> Result<String, String> {
     let out = base()
@@ -107,9 +140,15 @@ pub fn pane_num(id: &str) -> u32 {
 
 const SEP: char = '\t';
 
+const SESSION_FMT: [&str; 5] = ["#{session_name}", "#{session_attached}", "#{@flokr_path}", "#{session_windows}", "#{@flokr_label}"];
+
 pub fn sessions() -> Vec<Session> {
-    let fmt = ["#{session_name}", "#{session_attached}", "#{@flokr_path}", "#{session_windows}", "#{@flokr_label}"].join("\t");
+    let fmt = SESSION_FMT.join("\t");
     let Ok(out) = run(&["list-sessions", "-F", &fmt]) else { return vec![] };
+    parse_sessions(&out)
+}
+
+fn parse_sessions(out: &str) -> Vec<Session> {
     out.lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split(SEP).collect();
@@ -125,14 +164,34 @@ pub fn sessions() -> Vec<Session> {
         .collect()
 }
 
+const PANE_FMT: [&str; 21] = [
+    "#{session_name}", "#{session_attached}", "#{window_id}", "#{window_index}", "#{window_active}", "#{window_name}",
+    "#{pane_id}", "#{pane_active}", "#{pane_current_command}", "#{pane_current_path}", "#{pane_title}",
+    "#{pane_width}", "#{pane_height}", "#{@flokr_name}", "#{@flokr_agent}", "#{@flokr_sidebar}", "#{@flokr_done}", "#{@flokr_tidied}", "#{@flokr_dagr}", "#{@flokr_alert}", "#{pane_dead}",
+];
+
 pub fn panes() -> Vec<Pane> {
-    let fmt = [
-        "#{session_name}", "#{session_attached}", "#{window_id}", "#{window_index}", "#{window_active}", "#{window_name}",
-        "#{pane_id}", "#{pane_active}", "#{pane_current_command}", "#{pane_current_path}", "#{pane_title}",
-        "#{pane_width}", "#{pane_height}", "#{@flokr_name}", "#{@flokr_agent}", "#{@flokr_sidebar}", "#{@flokr_done}", "#{@flokr_tidied}", "#{@flokr_dagr}", "#{@flokr_alert}", "#{pane_dead}",
-    ]
-    .join("\t");
+    let fmt = PANE_FMT.join("\t");
     let Ok(out) = run(&["list-panes", "-a", "-F", &fmt]) else { return vec![] };
+    parse_panes(&out)
+}
+
+/// The sessions and the panes, in one round trip. Exactly what [`sessions`]
+/// then [`panes`] return, read in one client rather than two.
+pub fn roster() -> (Vec<Session>, Vec<Pane>) {
+    let sf = SESSION_FMT.join("\t");
+    let pf = PANE_FMT.join("\t");
+    let out = run(&["list-sessions", "-F", &sf, ";", "display-message", "-p", MARK, ";", "list-panes", "-a", "-F", &pf]);
+    match out.as_deref().map(|o| o.split_once(MARK)) {
+        // The mark prints with a newline of its own after it.
+        Ok(Some((s, p))) => (parse_sessions(s), parse_panes(p.strip_prefix('\n').unwrap_or(p))),
+        // The server said something unexpected: ask the slow way, which is
+        // also the way that says nothing rather than half a roster.
+        _ => (sessions(), panes()),
+    }
+}
+
+fn parse_panes(out: &str) -> Vec<Pane> {
     out.lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split(SEP).collect();
@@ -171,6 +230,42 @@ pub fn panes() -> Vec<Pane> {
 /// Visible screen of a pane (no scrollback).
 pub fn screen(pane_id: &str) -> String {
     run(&["capture-pane", "-p", "-t", pane_id]).unwrap_or_default()
+}
+
+/// The visible screens of several panes, in the order asked, in one round
+/// trip. Each is exactly what [`screen`] would return for that pane. A pane
+/// that vanished between the roster and this call fails the whole chain, and
+/// the answer is then read one pane at a time, which is what it was before.
+pub fn screens(ids: &[&str]) -> Vec<String> {
+    if ids.is_empty() {
+        return vec![];
+    }
+    let mut args: Vec<&str> = vec![];
+    for (i, id) in ids.iter().enumerate() {
+        if i > 0 {
+            args.extend(["display-message", "-p", MARK, ";"]);
+        }
+        args.extend(["capture-pane", "-p", "-t", id, ";"]);
+    }
+    args.pop();
+    if let Ok(out) = run(&args) {
+        // `run` trims the trailing newlines off the last screen; the mark
+        // sits after each of the others', so trim those the same way. The
+        // mark prints with a newline of its own after it, which is not the
+        // next screen's first line.
+        let parts: Vec<String> = out
+            .split(MARK)
+            .enumerate()
+            .map(|(i, s)| {
+                let s = if i > 0 { s.strip_prefix('\n').unwrap_or(s) } else { s };
+                s.trim_end_matches('\n').to_string()
+            })
+            .collect();
+        if parts.len() == ids.len() {
+            return parts;
+        }
+    }
+    ids.iter().map(|id| screen(id)).collect()
 }
 
 pub fn set_pane_opt(pane_id: &str, key: &str, val: &str) {
@@ -229,4 +324,38 @@ pub fn current_pane_id() -> Option<String> {
         if !p.is_empty() { return Some(p); }
     }
     run(&["display-message", "-p", "#{pane_id}"]).ok().filter(|s| !s.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Against whatever server is up: the batched readers say exactly what
+    /// the single ones say. `cargo test -- --ignored batched_reads`.
+    #[test]
+    #[ignore]
+    fn batched_reads_match_single_reads() {
+        if !server_running() {
+            return;
+        }
+        let (s1, p1) = roster();
+        let (s2, p2) = (sessions(), panes());
+        assert_eq!(s1.len(), s2.len());
+        assert_eq!(p1.len(), p2.len());
+        assert!(s1.iter().zip(&s2).all(|(a, b)| a.name == b.name && a.label == b.label && a.path == b.path && a.windows == b.windows));
+        assert!(p1.iter().zip(&p2).all(|(a, b)| a.pane_id == b.pane_id && a.window_id == b.window_id && a.title == b.title && a.name == b.name && a.agent == b.agent && a.sidebar == b.sidebar));
+        let ids: Vec<&str> = p1.iter().filter(|p| !p.sidebar).map(|p| p.pane_id.as_str()).collect();
+        let many = screens(&ids);
+        assert_eq!(many.len(), ids.len());
+        for (id, got) in ids.iter().zip(&many) {
+            assert_eq!(*got, screen(id), "screen of {id}");
+        }
+        // A vanished pane fails the chain and the fallback still answers.
+        let mut with_ghost = ids.clone();
+        with_ghost.push("%99999");
+        let out = screens(&with_ghost);
+        assert_eq!(out.len(), with_ghost.len());
+        assert_eq!(out.last().map(String::as_str), Some(""));
+        eprintln!("PARITY ok over {} sessions, {} panes, {} screens", s1.len(), p1.len(), ids.len());
+    }
 }

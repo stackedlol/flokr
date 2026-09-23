@@ -69,6 +69,103 @@ and an LED otherwise — amber working, red blocked, mint done, lilac idle. The
 spinner runs on wall time, so every sidebar on the server shows the same frame,
 and `animate = false` rests it.
 
+Three or more agents working at once in one space are that space's *swarm*,
+and the tree draws them as one block. `swarm spawn -n 4` is four agents on one
+job, and drawn as four agents with two tag lines each that is twelve rows
+saying one thing. It is deliberately not an agent row restyled: it is a card.
+A rounded border in the `swarm` hue runs round the members, and the border
+does the talking. Its top edge wears ` ⬢ utils `, the space's name, bold when
+it is the space under your feet; against the right end sit the harness logo,
+once, when every member runs the same one, and the throttles — one vertical
+bar per member, `▁▂▄▆█`, standing at the height of that member's latest churn
+the way the ram gauge stands at the machine's, in the `graph` hues left to
+right so a swarm of four wears the whole palette. A member at rest sits on
+the floor, dim; one that is done or stuck stands full in its status hue. The
+members sit between the walls, one line each with no
+tags of their own, and their working mark is not the braille spinner but an
+arc `◜◠◝◞◡◟` chasing round a ring, phased one step per member so the column
+reads as a wave running down the card. At the end of each member's row is
+its trace, `⣀⣼⣷⣤`: the last eight polls of what that agent's own screen did,
+two to a braille cell — a floor for a screen that held still, a step for a
+spinner ticking over in place, the ceiling for output scrolling past — so a
+member streaming a diff and one sitting on a tool call look different before
+either is read. The bottom edge closes the card with the tab, ` ▫ haus `;
+across tabs it names the word the tabs share (`haus` for `haus`, `haus 1`,
+`haus 2`), or counts them when they share nothing, and wears the same
+square-per-tab counter a space row does with the tab you are sitting in
+filled. Against the right end of that edge is the swarm's age, `4m`, counted
+from the poll the block formed on. When the space's name would be squeezed to
+nothing to fit the throttles, a `×4` says the same in two cells.
+
+While any member works, a beam runs clockwise round the border: a short
+bright run with the stroke going heavy under its head, `━` on a light `─`,
+and the rest of the border dimmed behind it. The glint is a shape as well as
+a shade, so a terminal that draws dim as nothing still shows it move. It laps
+in about three seconds, and `animate = false` rests it with the border dim
+and light the whole way round. The picked member is marked on the wall
+itself, `▌` in the selection hue where the `│` would be, so the cue column
+inside is free to say *come here* and never both. A section with more than
+it can show grows its hairline scrollbar down the last column, and a card
+gives that column up rather than have its wall overwritten by the thumb.
+
+A swarm is only a swarm while it swarms. The block forms when three agents in
+a space are working at once, a member that stops falls out of it onto its own
+row with a `✓` — the moment one finishes, the shape of the tree tells you so —
+and the block dissolves when fewer than three are left, since two is a pair.
+A member holds its place through the same three-second gap the bell waits
+out, so a spinner line vanishing for a beat while an agent renders a tool
+result does not knock it out and back in a second later. A space is the
+boundary: two working in one space and two in another are two pairs.
+
+The card is a thing you hold, not only a frame round things you hold. It
+comes before its members in `j`/`k` order, and a click on its head or foot
+picks the card rather than jumping into one of them. Picked, its head comes up
+in the selection's hue, knocked out of its own block the way the focused tab
+is, and the message line says what the card takes: `enter prompt · x retire`.
+`enter` opens the bottom bar for a prompt that goes to every member — the
+same bar `prefix B` opens for a tab, aimed at exactly these panes — and as it
+goes out the card's wall lights from the head down, an arrow at the front of
+it pointing into the member the prompt has just reached, so a command is seen
+to land on every one of them rather than vanish into a popup. A cancelled
+prompt lights nothing: the bar marks the sidebar's pane only when it actually
+sent. `x` retires the whole swarm, on the second press within three seconds —
+an agent closes on one keypress because it is one pane and cheap to open
+again, and a swarm is several, so the one keypress that empties a space is
+not the one you meant for a member. Members are still selectable like any
+agent, `j` from the head steps into the first.
+
+Over the rule that opens the CPU section is the memory gauge, one row: ` ram ⠶⠶⠶⠶⠶⠶⠖⠂⠐        59%`.
+The CPU graph says how hard the swarm is driving the machine; this says how
+close it is to the wall, which is the one five harnesses each holding a language
+server and a test runner can hit without a core going flat out. It is not a bar
+with a level on it but a band of dots that fizzes out. Only the two middle dot
+rows of each braille cell are used, so it is a slim band through its row
+rather than a block the height of it — the thinnest thing that fits inside
+the thinnest thing a terminal draws. The fill is solid for the first half of
+what is used and then thins — each cell fewer dots than the last, which dots
+chosen at random — until it dissolves to nothing at the level, the way a
+halftone fades. The dither is re-rolled every 120 ms,
+so the solid body holds still and the fringe shimmers like static: a gauge
+that is visibly live without a number ticking, and one that says *pressure*
+the way a rule with a half-cell on the end never did. `animate = false`
+freezes it on one roll.
+
+It wears the CPU graph's colours, not the heat colour: the solid body runs
+through `theme.graph` in bands from left to right, so a fuller machine shows
+more of the palette, and every fringe cell picks its own hue from the same
+list on every roll, so the edge sparkles rather than merely thins. The graph
+under it is texture in those hues already, and the gauge is the same texture,
+one row of it, with a level. The number at the end is what carries the heat
+colour, like the CPU's; past 85% the whole field breathes red on the beat every
+other cue in the pane breathes on, because a machine about to swap wants the
+same thing an agent stuck on a prompt wants. It is read off the kernel on the
+graph's own half-second beat — `host_statistics64` on macOS, counted the way
+Activity Monitor counts it, `MemAvailable` on Linux — and `mem = false`
+switches it off. It rides just above the rule, so the tree runs down to the
+band, the band to the line, and the line to the picture. On a pane too short
+for the graph the gauge keeps its row over the rule, since the number fits
+where the picture does not.
+
 Under the tree, on the rows the tree does not need, is the CPU graph: a rule, a
 `cpu` header carrying the number, and a gotop-style plot of what the swarm is
 doing to the machine. Five harnesses compiling, running tests and burning tokens
@@ -195,7 +292,7 @@ Inside the TUI, prefix is `ctrl+b`:
 | key | does |
 |---|---|
 | `n` / `N` | new agent (`name [type]`) in a split / in a new tab |
-| `t` / `c` | new tab (uses the space's path) |
+| `t` / `c` / `T` | new tab: asks for a name, empty; enter alone takes the space's folder name |
 | `T` / `R` | name this tab |
 | `s` | spaces: pick one, open or not |
 | `S` | new space, named (`name [path]`) |
@@ -207,9 +304,19 @@ Inside the TUI, prefix is `ctrl+b`:
 | `q` | detach; everything keeps running. `flokr` reattaches |
 
 In the sidebar: `j/k` move, `enter` jumps, `n`/`N` start an agent, `t` adds a
-tab, `T`/`R` names one, `s` picks a space, `d` opens dagr, `x` kills, `<`
+tab (named in the bar), `T`/`R` names one, `s` picks a space, `d` opens dagr, `x` kills, `<`
 collapses, `?` lists keys. Clicking works too — rows, the `new` and `menu`
 labels, the `«`, and the tab bar's tabs and buttons.
+
+`x` on an agent closes it on one press; `x` on a space asks for a second within
+three seconds, as it does for a swarm, because a space is every tab and agent in
+it. And the sidebar throws pastes away: every key there does something, so a
+screenshot path dropped on it by mistake used to read as `n`, `x`, `q` and start
+agents and close sessions as fast as it arrived. A bracketed paste is dropped
+whole; a terminal that does not bracket hands one over as a burst of keys, and
+three or more in one breath is dropped too — only a held `j` or `k` is trusted.
+Either way the message line says how many characters it ignored. Should the
+sidebar ever die on a panic, `~/.config/flokr/crash.log` says why.
 
 `new` and `menu` at the foot of the spaces section open popups. `new` offers an
 agent, an agent in a new tab, a tab, or a space; `menu` offers renaming this tab,
@@ -226,11 +333,16 @@ then has the pane resized under it — and a shell redraws on resize without
 clearing what it drew before, which is what used to leave a new tab with a
 smeared prompt.
 
-Nothing asks a question. Creating takes a default and closing just closes: a
+Almost nothing asks a question. Creating takes a default and closing just closes: a
 space is a tmux session and an agent is a pane, both cheap to open again. `n` starts an agent of the default type named
-after its directory, `t` adds a tab. The capital key is the one that prompts for
-a name: `a`/`A` for an agent, `S` for a space, `T` for a tab elsewhere. Only
-destructive keys confirm.
+after its directory. The capital key is the one that prompts for
+a name: `a`/`A` for an agent, `S` for a space. Only destructive keys confirm.
+
+A tab is the exception: `t`, `c`, `T`, the `+` button and the menu's `new tab`
+all open the name bar, and it opens empty rather than pre-filled with the
+folder's name, because a tab is named for what you are about to do in it. Enter
+on nothing still takes the folder's name, so the bar costs one keypress when
+the default was what you wanted; `esc` makes no tab at all.
 
 Spaces get the one exception, because opening one and making one are the same
 thing to want and were two different acts to perform: closing a space is a row

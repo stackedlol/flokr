@@ -71,10 +71,10 @@ fn parse_status(s: &str) -> Result<Status, String> {
 /// Only real agents: the sidebar and the dagr view are panes too, and nothing
 /// here should ever prompt or kill them.
 pub fn select(sel: &Sel) -> Result<Vec<Pane>, String> {
-    let sessions = tmux::sessions();
+    let (sessions, panes) = tmux::roster();
     let here = cli::resolve_main(None).ok();
 
-    let mut out: Vec<Pane> = tmux::panes()
+    let mut out: Vec<Pane> = panes
         .into_iter()
         .filter(|p| !p.sidebar && !p.dagr && status::kind(p).is_some())
         .filter(|p| match &sel.space {

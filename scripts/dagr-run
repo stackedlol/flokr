@@ -1,0 +1,387 @@
+#!/usr/bin/env python3
+"""dagr-run — a producer for flokr's dagr pane.
+
+dagr draws a `run.json` and never invents: whatever the producer does not
+write, the pane does not show. This is the other half. It runs a plan of work
+in flokr agent panes and keeps the document true — every attempt records the
+pane it landed in (so `enter` in dagr jumps there), and every completion
+carries the tier of evidence that actually exists: a check that ran and
+passed, or merely an agent that went quiet.
+
+    dagr-run plan.json [--type claude] [--target %3] [--tab] [--run run.json]
+
+Run it from the flokr tab the work belongs to; `--target` defaults to the pane
+flokr was handed (so `dagr-run` inside a flokr shell splits beside you).
+
+Plan:
+
+    {
+      "run":  {"id": "auth-migration", "title": "auth migration"},
+      "type": "claude",
+      "projects": [{"id": "core", "title": "core lane"}],
+      "tasks": [
+        {"id": "T1", "title": "impl: token store", "kind": "impl",
+         "project": "core", "prompt": "…", "check": "cargo test --lib token",
+         "tries": 2, "timeout": 900, "criteria": "tests green"},
+        {"id": "T2", "title": "impl: session cookie", "prompt": "…",
+         "deps": ["T1"], "check": "cargo test --lib session"},
+        {"id": "G1", "title": "gate: full suite", "kind": "gate",
+         "deps": ["T1", "T2"], "check": "cargo test"}
+      ]
+    }
+
+A task with no prompt is not run in a pane: use `kind: "gate"` for a fan-in
+that is just its inputs plus a check. `tries` (default 1) is how many attempts
+one task may spend; a failed check opens the next one with a `sent_back`
+cause, which dagr draws as a `↩` row with the reason inline.
+
+Evidence, exactly as far as it is known:
+
+    check passed          → done, ◆ verified, receipt = the command
+    check failed          → failed, ◆ verified (it ran, and it said no)
+    no check declared     → done, ≈ heuristic — the pane went idle, nothing
+                            was checked, so it is not upgraded to reported
+
+The document is rewritten atomically and only when something actually
+changed, so the pane's 500 ms watch redraws on real transitions, not on a
+timer.
+"""
+
+import argparse
+import datetime
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+TERMINAL = {"done", "failed", "rejected", "canceled", "settled_unverified"}
+BAD_DEP = {"failed", "rejected", "canceled"}
+
+
+def now() -> str:
+    return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def compact(d: dict) -> dict:
+    """Drop the empty strings a hand-written producer usually leaves behind."""
+    out = {}
+    for k, v in d.items():
+        if isinstance(v, dict):
+            v = compact(v)
+        if v in ("", None, [], {}):
+            continue
+        out[k] = v
+    return out
+
+
+def flokr(*args: str, check: bool = True) -> str:
+    p = subprocess.run(["flokr", *args], capture_output=True, text=True)
+    if check and p.returncode != 0:
+        cmd = " ".join(shlex.quote(a) for a in args)
+        raise SystemExit(f"flokr {cmd}: {(p.stderr or p.stdout).strip()}")
+    return p.stdout
+
+
+def agent_table() -> dict:
+    """`flokr agent ls` → name → what the pane is doing right now."""
+    table = {}
+    for line in flokr("agent", "ls", check=False).splitlines():
+        f = line.split("\t")
+        if len(f) >= 6:
+            table[f[0]] = {"kind": f[1], "status": f[2], "pane": f[5]}
+    return table
+
+
+class Task:
+    def __init__(self, raw: dict, default_type: str):
+        self.id = str(raw["id"])
+        self.title = str(raw.get("title", self.id))
+        self.kind = str(raw.get("kind", "impl"))
+        self.owner = str(raw.get("owner", ""))
+        self.project = str(raw.get("project", ""))
+        self.prompt = str(raw.get("prompt", ""))
+        self.check = str(raw.get("check", ""))
+        self.tries = max(1, int(raw.get("tries", 1)))
+        self.timeout = int(raw.get("timeout", 1800))
+        self.deps = [str(d) for d in raw.get("deps", [])]
+        self.inputs = [str(i) for i in raw.get("inputs", [])] or self.deps
+        self.criteria = str(raw.get("criteria", ""))
+        self.type = str(raw.get("type", default_type))
+        self.note = str(raw.get("note", ""))
+        self.unblock = ""
+        self.state = "queued"
+        self.attempts: list[dict] = []
+        self.live: dict | None = None
+        self.agent = ""
+        self.deadline = 0.0
+        self.ready_said = False
+
+    @property
+    def gate(self) -> bool:
+        return self.kind == "gate"
+
+    def doc(self) -> dict:
+        d = {"id": self.id, "title": self.title, "kind": self.kind, "state": self.state}
+        d.update(
+            owner=self.owner, project=self.project, unblock=self.unblock, note=self.note,
+            criteria=self.criteria, deps=self.deps, inputs=self.inputs if self.gate else [],
+            attempts=self.attempts,
+        )
+        return compact(d)
+
+
+class Runner:
+    def __init__(self, plan: dict, args: argparse.Namespace):
+        self.args = args
+        self.run = plan.get("run") or {}
+        self.run_id = str(self.run.get("id") or Path(args.run).resolve().parent.name or "run")
+        self.type = str(plan.get("type", args.type))
+        self.projects = plan.get("projects", [])
+        self.tasks = {t["id"]: Task(t, self.type) for t in plan["tasks"]}
+        for t in self.tasks.values():
+            for d in t.deps + t.inputs:
+                if d not in self.tasks:
+                    raise SystemExit(f"{t.id}: names a task that is not in the plan: {d}")
+        self.cwd = str(Path(args.run).resolve().parent)
+        self.events: list[dict] = []
+        self.doc: dict | None = None
+        self.started = now()
+        self.deadline = time.time() + args.deadline
+
+    # ── the document ─────────────────────────────────────────────────
+
+    def render(self) -> dict:
+        d = {
+            "dagr": 3,
+            "run": compact({"id": self.run_id, "title": self.run.get("title", ""), "started_at": self.started}),
+            "generated_at": now(),
+            "projects": self.projects,
+            "tasks": [t.doc() for t in self.tasks.values()],
+            "events": self.events,
+        }
+        return compact(d) | {"tasks": d["tasks"], "events": d["events"]}
+
+    def write(self, force: bool = False) -> None:
+        doc = self.render()
+        if not force and self.doc is not None:
+            strip = lambda x: json.dumps({**x, "generated_at": ""}, sort_keys=True)
+            if strip(doc) == strip(self.doc):
+                return
+        self.doc = doc
+        p = Path(self.args.run)
+        tmp = p.with_name(p.name + ".tmp")
+        tmp.write_text(json.dumps(doc, indent=2) + "\n")
+        os.replace(tmp, p)
+        tally: dict[str, int] = {}
+        for t in self.tasks.values():
+            tally[t.state] = tally.get(t.state, 0) + 1
+        line = "  ".join(f"{k} {v}" for k, v in sorted(tally.items()))
+        print(f"  {p}  {line}", flush=True)
+
+    def event(self, kind: str, task: Task, attempt: dict | None = None, **rest) -> None:
+        e = {"at": now(), "type": kind, "task": task.id}
+        if attempt:
+            e["attempt"] = attempt["id"]
+            e["actor"] = attempt.get("actor", "")
+        e.update(rest)
+        self.events.append(compact(e))
+
+    # ── running work ─────────────────────────────────────────────────
+
+    def check(self, t: Task) -> tuple[bool, str]:
+        p = subprocess.run(t.check, shell=True, cwd=self.cwd, capture_output=True, text=True)
+        if p.returncode == 0:
+            return True, f"{t.check} → 0"
+        tail = " ".join((p.stderr or p.stdout).strip().splitlines()[-1:])
+        return False, f"{t.check} → {p.returncode}" + (f": {tail[:160]}" if tail else "")
+
+    def spawn(self, t: Task, cause: dict | None = None) -> None:
+        n = len(t.attempts) + 1
+        name = f"{self.run_id}-{t.id}" + ("" if n == 1 else f"-r{n}")
+        args = ["agent", "new", name, "-a", t.type]
+        if self.args.target:
+            args += ["-t", self.args.target]
+        if self.args.tab:
+            args += ["--tab"]
+        pane = flokr(*args).strip().splitlines()[-1]
+        a = {
+            "id": f"{t.id}·a{n}",
+            "n": n,
+            "cause": cause or {"type": "initial"},
+            "actor": name,
+            "state": "working",
+            "started_at": now(),
+            "locator": {"pane": pane, "agent": name},
+            "liveness": {"last_output_at": now()},
+        }
+        t.attempts.append(a)
+        t.live = a
+        t.agent = name
+        t.state = "working"
+        t.deadline = time.time() + t.timeout
+        self.event("attempt_started", t, a)
+        prompt = t.prompt or t.title
+        if cause and cause.get("reason"):
+            prompt = f"{prompt}\n\nPrevious attempt failed: {cause['reason']}\nFix it."
+        flokr("agent", "send", name, " ".join(prompt.split()))
+        print(f"  → {t.id} a{n} in {pane} as {name}", flush=True)
+
+    def settle(self, t: Task, state: str, evidence: str, reason: str, receipt: str = "") -> None:
+        a = t.live
+        assert a is not None
+        a["ended_at"] = now()
+        a["state"] = state
+        a["outcome"] = compact({"result": state, "evidence": evidence, "receipt": receipt, "reason": reason})
+        a.pop("liveness", None)
+        t.live = None
+        self.event("attempt_settled", t, a, detail=reason or evidence)
+        print(f"  ← {t.id} a{a['n']} {state} ({evidence}) {reason}", flush=True)
+
+    def fail_or_retry(self, t: Task, reason: str, by: str = "check") -> None:
+        if not t.gate and len(t.attempts) < t.tries:
+            self.retire(t)
+            t.state = "queued"
+            self.spawn(t, {"type": "sent_back", "by": by, "ref": t.id, "reason": reason})
+        else:
+            t.state = "failed"
+
+    def retire(self, t: Task) -> None:
+        if t.agent:
+            flokr("agent", "kill", t.agent, check=False)
+            t.agent = ""
+
+    def run_gate(self, t: Task) -> None:
+        t.live = None
+        if t.check:
+            ok, detail = self.check(t)
+            state, evidence, receipt = ("done", "verified", detail) if ok else ("failed", "verified", detail)
+            reason = detail
+        else:
+            state, evidence, receipt, reason = "done", "asserted", "", "no check declared"
+        t.attempts.append(compact({
+            "id": f"{t.id}·a1", "n": 1, "cause": {"type": "initial"},
+            "actor": t.owner or "orchestrator", "state": state,
+            "started_at": now(), "ended_at": now(),
+            "outcome": {"result": state, "evidence": evidence, "receipt": receipt, "reason": reason},
+        }))
+        t.state = state
+        print(f"  ⋈ {t.id} {state} ({evidence}) {reason}", flush=True)
+
+    def ready(self, t: Task) -> bool:
+        return all(self.tasks[d].state == "done" for d in t.deps)
+
+    def tick(self) -> None:
+        live = agent_table()
+        for t in self.tasks.values():
+            if t.gate:
+                if t.state == "queued":
+                    if any(self.tasks[d].state in BAD_DEP for d in t.inputs):
+                        t.state, t.unblock = "blocked", "operator"
+                        t.note = "an input failed"
+                    elif all(self.tasks[d].state == "done" for d in t.inputs):
+                        self.run_gate(t)
+                continue
+            if t.live is not None:
+                if t.agent not in live:
+                    print(f"  ! {t.id} {t.agent} is gone; flokr no longer has that pane", flush=True)
+                    self.settle(t, "failed", "asserted", "the pane vanished mid-attempt")
+                    self.fail_or_retry(t, "the pane vanished mid-attempt", by="runtime")
+                else:
+                    t.live["locator"]["pane"] = live[t.agent]["pane"]
+                    st = live[t.agent]["status"]
+                    if st in ("idle", "done"):
+                        if t.check:
+                            ok, detail = self.check(t)
+                            if ok:
+                                self.settle(t, "done", "verified", detail, receipt=t.check)
+                                t.state = "done"
+                            else:
+                                self.settle(t, "failed", "verified", detail, receipt=t.check)
+                                self.fail_or_retry(t, detail)
+                        else:
+                            reason = "the pane went idle; nothing was checked"
+                            self.settle(t, "done", "heuristic", reason)
+                            t.state = "done"
+                    elif st == "blocked":
+                        t.state, t.unblock = "blocked", "operator"
+                    elif time.time() > t.deadline:
+                        self.settle(t, "failed", "asserted", f"no output for {t.timeout}s")
+                        self.fail_or_retry(t, f"timed out after {t.timeout}s", by="runtime")
+            if t.state == "queued" and self.ready(t):
+                if not t.ready_said:
+                    t.ready_said = True
+                    done_by = [d for d in t.deps if self.tasks[d].state == "done"]
+                    self.event("promoted", t, detail=f"by {', '.join(done_by) or 'the run'}")
+                self.spawn(t)
+
+        # Nothing running, nothing startable: say why, and stop pretending.
+        for t in self.tasks.values():
+            if t.state == "queued" and t.deps and not any(
+                self.tasks[d].state not in TERMINAL for d in t.deps
+            ):
+                t.state, t.unblock = "blocked", "operator"
+                t.note = "an upstream task never finished"
+                for d in t.deps:
+                    self.event("directive", t, verb="unblock", by="dagr-run",
+                               detail=f"{d} is {self.tasks[d].state}")
+
+    def loop(self) -> None:
+        while True:
+            self.tick()
+            self.write()
+            if all(t.state in TERMINAL for t in self.tasks.values()):
+                break
+            if time.time() > self.deadline:
+                print("  ! deadline reached; retiring what is still running", flush=True)
+                for t in self.tasks.values():
+                    if t.live is not None:
+                        self.settle(t, "failed", "asserted", "the producer's deadline passed")
+                        t.state = "failed"
+                    elif t.state not in TERMINAL:
+                        t.state, t.unblock = "canceled", ""
+                self.write(force=True)
+                break
+            time.sleep(self.args.interval)
+
+    def summary(self) -> int:
+        bad = 0
+        for t in self.tasks.values():
+            marks = {"done": "●", "failed": "✗", "blocked": "■", "canceled": "×"}
+            print(f"  {marks.get(t.state, '·')} {t.id:<8} {t.state:<12} {t.title}")
+            bad += t.state != "done"
+        return 1 if bad else 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="run a plan in flokr agent panes and produce its run.json")
+    ap.add_argument("plan", nargs="?", default="plan.json")
+    ap.add_argument("--run", default="run.json", help="where the document goes (default ./run.json)")
+    ap.add_argument("--type", default="claude", help="default agent type from ~/.config/flokr/config.toml")
+    ap.add_argument("--target", default=os.environ.get("TMUX_PANE", ""), help="pane to split from (default $TMUX_PANE)")
+    ap.add_argument("--tab", action="store_true", help="give every agent its own tab")
+    ap.add_argument("--interval", type=float, default=1.0, help="seconds between polls of `flokr agent ls`")
+    ap.add_argument("--deadline", type=int, default=7200, help="seconds before the whole run gives up")
+    ap.add_argument("--dry-run", action="store_true", help="write the initial document and stop")
+    args = ap.parse_args()
+
+    plan = json.loads(Path(args.plan).read_text())
+    r = Runner(plan, args)
+    print(f"dagr-run {r.run_id}: {len(r.tasks)} tasks → {args.run}", flush=True)
+    if args.dry_run:
+        r.write(force=True)
+        return 0
+    r.loop()
+    code = r.summary()
+    print(f"\n  flokr dagr {args.run}", flush=True)
+    return code
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("\n  interrupted — run.json keeps what happened so far", flush=True)
+        sys.exit(130)

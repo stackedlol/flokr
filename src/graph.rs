@@ -144,6 +144,36 @@ fn row_of(v: f32, rows: usize) -> usize {
     ((1.0 - v.clamp(0.0, 1.0)) * top).round() as usize
 }
 
+/// A filled sparkline in braille, one row tall: `levels` are dot heights,
+/// 0..=4, oldest first, and the newest sits against the right edge with two
+/// samples to a cell. Fewer samples than the cells hold leave the left end
+/// blank rather than stretching what there is — a trace grows in from the
+/// edge as the samples arrive, the way the graph above fills.
+pub fn spark(levels: &[u8], cells: usize) -> String {
+    let take = levels.len().min(cells * CW);
+    let data = &levels[levels.len() - take..];
+    let lead = cells * CW - take;
+    (0..cells)
+        .map(|x| {
+            let mut mask = 0u8;
+            for c in 0..CW {
+                let i = x * CW + c;
+                if i < lead {
+                    continue;
+                }
+                let h = (data[i - lead] as usize).min(CH);
+                for r in CH - h..CH {
+                    mask |= DOTS[r * CW + c];
+                }
+            }
+            match mask {
+                0 => ' ',
+                m => char::from_u32(BRAILLE + m as u32).unwrap_or(' '),
+            }
+        })
+        .collect()
+}
+
 /// Eighths of a block, for the load meter the collapsed sidebar draws in place
 /// of the graph. `▁` is a machine ticking over and `█` is one flat out.
 const BARS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
@@ -211,6 +241,23 @@ mod tests {
     #[test]
     fn nothing_banked_draws_nothing() {
         assert_eq!(text(&plot(&[], &[Color::Green], 3, 1)), vec!["   ".to_string()]);
+    }
+
+    #[test]
+    fn a_spark_stacks_two_samples_a_cell_from_the_floor() {
+        // Full, floor, and one column at a time.
+        assert_eq!(spark(&[4, 4], 1), "⣿");
+        assert_eq!(spark(&[1, 1], 1), "⣀");
+        assert_eq!(spark(&[0, 4], 1), "⢸");
+        assert_eq!(spark(&[4, 0], 1), "⡇");
+        // Newest against the right edge; too few samples leave the left blank.
+        assert_eq!(spark(&[2], 2), " ⢠");
+        assert_eq!(spark(&[1, 2, 3, 4], 2), "⣠⣾");
+        // More than fit: the oldest fall off the left.
+        assert_eq!(spark(&[4, 4, 4, 1, 1], 1), "⣀");
+        assert_eq!(spark(&[], 3), "   ");
+        // Heights past the cell's four rows are the ceiling.
+        assert_eq!(spark(&[9, 9], 1), "⣿");
     }
 
     #[test]

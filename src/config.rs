@@ -34,6 +34,9 @@ pub struct Config {
     /// this narrow, and the graph gives its rows back to the tree on a short
     /// pane whatever this says.
     pub cpu_height: u16,
+    /// The memory gauge over the CPU graph: one thin bar of how much of the
+    /// machine's RAM is spoken for. Off leaves the row to the tree.
+    pub mem: bool,
     pub agents: BTreeMap<String, Agent>,
     pub spaces: Vec<Space>,
     pub theme: Theme,
@@ -88,6 +91,11 @@ pub struct Theme {
     /// working/blocked/done/idle and nothing else on the row competes for them.
     pub space_tag: String,
     pub tab_tag: String,
+    /// The card a swarm is drawn as: three or more agents working at once in
+    /// one space, folded into one block with a border round it. Its own hue,
+    /// off the four status hues and off the two tag hues, so the block reads
+    /// as a thing of its own before any of its members are read.
+    pub swarm: String,
     /// The CPU graph's lines, front to back. The list is the whole control:
     /// however many colours are named is how many lines the graph draws, with
     /// the cores split evenly between them, so four names is four lines and one
@@ -135,6 +143,8 @@ impl Default for Theme {
             // The two hues the status four leave unused.
             space_tag: "magenta".into(),
             tab_tag: "cyan".into(),
+            // The one bright slot nothing above the graph has claimed.
+            swarm: "brightblue".into(),
             graph: ["brightmagenta", "brightyellow", "brightgreen", "brightcyan"]
                 .map(String::from)
                 .to_vec(),
@@ -229,6 +239,7 @@ default_agent = "claude"
 # a browser, so the tab you are "in" is where the ding matters most.
 cpu = true              # the CPU graph under the agents tree
 cpu_height = 4          # rows of braille it gets
+mem = true              # the RAM gauge over it
 
 notify = true           # desktop banner
 sound = true            # ring as well — independent of notify, not a sub-switch
@@ -277,6 +288,7 @@ cmd = "codehamr"
 # idle    = "blue"
 # space_tag = "magenta"    # the space and tab marks under an agent's row
 # tab_tag   = "cyan"
+# swarm     = "brightblue" # the border of a swarm's card in the tree
 # graph = ["brightmagenta", "brightyellow", "brightgreen", "brightcyan"]
 #                          # the CPU graph's lines. As many colours as you name
 #                          # is as many lines it draws, cores split between them.
@@ -300,6 +312,7 @@ impl Default for Config {
             autosave: true,
             cpu: true,
             cpu_height: 4,
+            mem: true,
             agents: BTreeMap::new(),
             spaces: vec![],
             theme: Theme::default(),

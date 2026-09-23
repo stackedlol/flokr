@@ -122,11 +122,12 @@ fn dispatch(a: Args) -> Result<(), String> {
         }
         // The popup closes the instant this returns and takes stderr with it,
         // so a failed prompt has to say so on the status line or not at all.
-        "_ask" => ask(sub).map_err(|e| {
+        "_ask" => ask(sub, &rest).map_err(|e| {
             let _ = tmux::run(&["display-message", &format!("flokr: {e}")]);
             e
         }),
         "_sidebar" => { let cfg = ensure_setup()?; crate::sidebar::run(cfg) }
+        "_hello" => { let cfg = ensure_setup()?; crate::hello::run(cfg) }
         "_dagr" => {
             let cfg = ensure_setup()?;
             let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
@@ -147,10 +148,10 @@ fn dispatch(a: Args) -> Result<(), String> {
             let cfg = ensure_setup()?;
             match sub {
                 "new" => {
-                    let words: Vec<String> = rest.iter().flat_map(|s| s.split_whitespace().map(String::from)).collect();
-                    let s = match words.first() {
-                        Some(name) => space_new(&cfg, name, words.get(1).map(String::as_str))?,
-                        None => space_here(&cfg, a.opts.get("-t").map(String::as_str))?,
+                    let (name, path) = split_name_line(&rest.join(" "));
+                    let s = match name.is_empty() {
+                        false => space_new(&cfg, &name, path.as_deref())?,
+                        true => space_here(&cfg, a.opts.get("-t").map(String::as_str))?,
                     };
                     // Switch to it. space_here returns an existing space when
                     // one already covers this path, so without this the key
@@ -181,13 +182,14 @@ fn dispatch(a: Args) -> Result<(), String> {
             let cfg = ensure_setup()?;
             match sub {
                 "new" | "" => {
-                    // `name [path]` may arrive as one string from tmux command-prompt.
-                    let words: Vec<String> = rest.iter().flat_map(|s| s.split_whitespace().map(String::from)).collect();
+                    // `name [path]` may arrive as one string from tmux command-prompt,
+                    // or as several words when the name has spaces in it.
+                    let (name, path) = split_name_line(&rest.join(" "));
                     let w = tab_new(
                         &cfg,
                         a.opts.get("-t").map(String::as_str),
-                        words.first().map(String::as_str),
-                        words.get(1).map(String::as_str),
+                        Some(&name),
+                        path.as_deref(),
                     )?;
                     if !quiet { println!("{w}"); }
                     Ok(())
@@ -205,10 +207,11 @@ fn dispatch(a: Args) -> Result<(), String> {
             let cfg = ensure_setup()?;
             match sub {
                 "new" => {
-                    // `name [type]` may arrive as one string from tmux command-prompt.
-                    let words: Vec<String> = rest.iter().flat_map(|s| s.split_whitespace().map(String::from)).collect();
-                    let name = words.first().cloned();
-                    let kind = a.opts.get("-a").cloned().or_else(|| words.get(1).cloned());
+                    // `name [type]` may arrive as one string from tmux command-prompt,
+                    // or as several words when the name has spaces in it.
+                    let (n, k) = split_agent_line(&cfg, &rest.join(" "));
+                    let name = Some(n).filter(|n| !n.is_empty());
+                    let kind = a.opts.get("-a").cloned().or(k);
                     let id = agent_new(
                         &cfg,
                         name.as_deref(),
@@ -379,7 +382,7 @@ pub fn ensure_setup() -> Result<Config, String> {
 /// file has to pick up. `ensure_setup` rewrites anything older, because a conf
 /// that predates a feature silently disables it — the tab strip and tab naming
 /// both live in there. Hand edits survive as long as the stamp is current.
-const CONF_VERSION: u32 = 13;
+const CONF_VERSION: u32 = 16;
 
 /// The flokr binary, quoted for a shell command line.
 pub fn exe_quoted() -> String {
@@ -503,7 +506,7 @@ fn tab_menu() -> String {
         ("", "", String::new()),
         ("new agent", "n", run("agent new -t #{pane_id}")),
         ("new agent in a tab", "N", run("agent new --tab -t #{pane_id}")),
-        ("new tab", "t", run("tab new -t #{pane_id}")),
+        ("new tab", "t", ask("tab")),
         ("dagr", "d", run("dagr -t #{pane_id}")),
         ("", "", String::new()),
         ("close tab", "x", "kill-window".into()),
@@ -579,13 +582,18 @@ fn open(space: Option<&str>) -> Result<(), String> {
     let cfg = ensure_setup()?;
     let mut sessions = tmux::sessions();
     if sessions.is_empty() {
+        // A cold start: every space is built now, and each one's main pane
+        // greets rather than prompts, so what you attach to is the mark and
+        // not a shell that drew itself before anyone was watching. The first
+        // key turns it into the login shell.
+        let hello = format!("exec {} _hello", exe_quoted());
         if cfg.spaces.is_empty() {
             let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
             let name = basename(&cwd.to_string_lossy());
-            space_new(&cfg, &name, Some(&cwd.to_string_lossy()))?;
+            space_new_with(&cfg, &name, Some(&cwd.to_string_lossy()), Some(&hello))?;
         } else {
             for s in &cfg.spaces {
-                space_new(&cfg, &s.name, Some(&s.path))?;
+                space_new_with(&cfg, &s.name, Some(&s.path), Some(&hello))?;
             }
         }
         sessions = tmux::sessions();
@@ -641,6 +649,12 @@ pub fn space_here(cfg: &Config, target: Option<&str>) -> Result<String, String> 
 }
 
 pub fn space_new(cfg: &Config, label: &str, path: Option<&str>) -> Result<String, String> {
+    space_new_with(cfg, label, path, None)
+}
+
+/// `space_new`, with a say in what the main pane runs. `None` is the login
+/// shell; a cold `open` passes the greeting, which becomes that shell itself.
+fn space_new_with(cfg: &Config, label: &str, path: Option<&str>, cmd: Option<&str>) -> Result<String, String> {
     let label = label.trim().to_string();
     let name = tmux_name(&label);
     if name.is_empty() {
@@ -666,7 +680,7 @@ pub fn space_new(cfg: &Config, label: &str, path: Option<&str>) -> Result<String
         "new-session", "-d", "-s", &name, "-c", &path, "-n", &basename(&path),
         "-x", &w.to_string(), "-y", &h.to_string(),
     ].iter().map(|s| s.to_string()).collect();
-    build_window(cfg, &first, &path, None, &[])?;
+    build_window(cfg, &first, &path, cmd, &[])?;
     tmux::run(&["set-option", "-t", &format!("{name}:"), "@flokr_path", &path])?;
     tmux::run(&["set-option", "-t", &format!("{name}:"), "@flokr_label", &label])?;
     Ok(name)
@@ -745,12 +759,18 @@ fn build_window(cfg: &Config, first: &[String], path: &str, cmd: Option<&str>, e
 /// The interactive shell a plain pane should run, as a login shell, which is
 /// what tmux itself would have started.
 fn login_shell() -> String {
-    let sh = std::env::var("SHELL")
+    format!("exec {} -l", shell_quote(&shell_path()))
+}
+
+/// The user's shell: `$SHELL`, else what tmux would have used, else `/bin/sh`.
+pub fn shell_path() -> String {
+    std::env::var("SHELL")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| tmux::run(&["show-option", "-gqv", "default-shell"]).ok().filter(|s| !s.trim().is_empty()))
-        .unwrap_or_else(|| "/bin/sh".into());
-    format!("exec {} -l", shell_quote(sh.trim()))
+        .unwrap_or_else(|| "/bin/sh".into())
+        .trim()
+        .to_string()
 }
 
 fn shell_quote(s: &str) -> String {
@@ -1173,21 +1193,51 @@ fn ask_line(title: &str, hint: &str, initial: &str) -> Result<Option<String>, St
 /// `~/my code/api` into a space called `~/my` on a path called `code/api`,
 /// which failed with the popup already closing over the error. A path alone
 /// takes its directory's name, exactly as `space new` with no name does.
-fn split_space_line(v: &str) -> (String, Option<String>) {
+/// `name [path]`, typed as one line, into its two halves.
+///
+/// A space in a name is not a path: "flokr 2" is a tab called flokr 2, not a
+/// tab called flokr in a folder called 2 — which is what splitting on the
+/// first space made of it, and it failed with "no such file or directory".
+/// The last word is a path only when it reads as one: it names a directory
+/// that exists, or it has a slash, a `~` or a leading dot. Everything before
+/// it is the name, spaces and all. A line that is a directory on its own
+/// takes that folder's name.
+pub fn split_name_line(v: &str) -> (String, Option<String>) {
     let line = v.trim();
     let full = config::expand_tilde(line);
-    if std::path::Path::new(&full).is_dir() {
+    if !line.is_empty() && std::path::Path::new(&full).is_dir() {
         return (basename(&full), Some(line.to_string()));
     }
-    match line.split_once(char::is_whitespace) {
-        Some((name, rest)) => (name.to_string(), Some(rest.trim().to_string())),
-        None => (line.to_string(), None),
+    if let Some((name, last)) = line.rsplit_once(char::is_whitespace) {
+        let name = name.trim();
+        if !name.is_empty() && looks_like_path(last) {
+            return (name.to_string(), Some(last.to_string()));
+        }
     }
+    (line.to_string(), None)
+}
+
+fn looks_like_path(w: &str) -> bool {
+    w.contains('/')
+        || w.starts_with('~')
+        || w.starts_with('.')
+        || std::path::Path::new(&config::expand_tilde(w)).is_dir()
+}
+
+/// `name [type]` for an agent: the last word is a type only if it is one.
+pub fn split_agent_line(cfg: &Config, v: &str) -> (String, Option<String>) {
+    let line = v.trim();
+    if let Some((name, last)) = line.rsplit_once(char::is_whitespace) {
+        if cfg.agents.contains_key(last) && !name.trim().is_empty() {
+            return (name.trim().to_string(), Some(last.to_string()));
+        }
+    }
+    (line.to_string(), None)
 }
 
 /// The `_ask` subcommand: prompt along the bottom, then do the thing. Each arm
 /// owns its prefill, so the binding stays a bare `flokr _ask <what>`.
-fn ask(what: &str) -> Result<(), String> {
+fn ask(what: &str, extra: &[String]) -> Result<(), String> {
     match what {
         // No -t: tmux does not expand #{} formats in a popup's command, so the
         // binding cannot hand us a pane id. The popup shares the client, so
@@ -1202,15 +1252,15 @@ fn ask(what: &str) -> Result<(), String> {
         "tab" => {
             let cfg = ensure_setup()?;
             let Some(v) = ask_line("new tab", "name [path]    esc  cancel", "")? else { return Ok(()) };
-            let w: Vec<&str> = v.split_whitespace().collect();
-            tab_new(&cfg, None, w.first().copied(), w.get(1).copied())?;
+            let (name, path) = split_name_line(&v);
+            tab_new(&cfg, None, Some(&name), path.as_deref())?;
             Ok(())
         }
         "space" => {
             let cfg = ensure_setup()?;
             let hint = "name [path]  ·  a path on its own takes its own name    esc  cancel";
             let Some(v) = ask_line("new space", hint, "")? else { return Ok(()) };
-            let (label, path) = split_space_line(&v);
+            let (label, path) = split_name_line(&v);
             let name = space_new(&cfg, &label, path.as_deref())?;
             // Go there. A space you cannot see is the same as one that was
             // never made, which is what made this look broken.
@@ -1224,12 +1274,40 @@ fn ask(what: &str) -> Result<(), String> {
             let kinds = cfg.agents.keys().cloned().collect::<Vec<_>>().join(" ");
             let hint = format!("name [type]    types: {kinds}    esc  cancel");
             let Some(v) = ask_line(title, &hint, "")? else { return Ok(()) };
-            let w: Vec<&str> = v.split_whitespace().collect();
-            let id = agent_new(&cfg, w.first().copied(), w.get(1).copied(), None, None, tab)?;
+            let (name, kind) = split_agent_line(&cfg, &v);
+            let id = agent_new(&cfg, Some(&name), kind.as_deref(), None, None, tab)?;
             let _ = tmux::run(&["select-pane", "-t", &id]);
             Ok(())
         }
-        // Fan a prompt out to this tab's agents from the same bar.
+        // Fan a prompt out from the same bar: to the panes named after it,
+        // when a sidebar's card asked, or to this tab's agents otherwise.
+        //
+        // The card's form is `swarm <sidebar pane> <member pane>…`. The
+        // popup cannot tell its sidebar what happened, so the bar marks the
+        // sidebar's pane with `@flokr_fired` when the prompt actually went
+        // out, and the sidebar lights its card off that and clears it.
+        "swarm" if !extra.is_empty() => {
+            let (from, ids) = extra.split_first().expect("a sidebar pane");
+            let panes: Vec<Pane> = tmux::panes().into_iter().filter(|p| ids.contains(&p.pane_id)).collect();
+            let n = panes.len();
+            if n == 0 {
+                return Err("the swarm is gone".into());
+            }
+            let hint = format!("goes to all {n} agents in the swarm    esc  cancel");
+            let Some(text) = ask_line("prompt the swarm", &hint, "")? else { return Ok(()) };
+            let mut sent = 0;
+            for p in &panes {
+                match agent_send(p, &text) {
+                    Ok(()) => sent += 1,
+                    Err(e) => eprintln!("flokr: {}: {e}", p.pane_id),
+                }
+            }
+            if sent > 0 {
+                tmux::set_pane_opt(from, "@flokr_fired", "1");
+            }
+            let _ = tmux::run(&["display-message", &format!("flokr: sent to {sent} agents")]);
+            Ok(())
+        }
         "swarm" => {
             let sel = crate::swarm::Sel::default();
             let n = crate::swarm::select(&sel)?.len();
@@ -1246,6 +1324,28 @@ fn ask(what: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_with_a_space_is_one_name() {
+        assert_eq!(split_name_line("flokr 2"), ("flokr 2".into(), None));
+        assert_eq!(split_name_line("  my big project  "), ("my big project".into(), None));
+        assert_eq!(split_name_line("flokr"), ("flokr".into(), None));
+        assert_eq!(split_name_line(""), ("".into(), None));
+    }
+
+    #[test]
+    fn a_last_word_that_reads_as_a_path_is_one() {
+        assert_eq!(split_name_line("flokr 2 ~/src/flokr"), ("flokr 2".into(), Some("~/src/flokr".into())));
+        assert_eq!(split_name_line("notes ./docs"), ("notes".into(), Some("./docs".into())));
+        assert_eq!(split_name_line("tmp /tmp"), ("tmp".into(), Some("/tmp".into())));
+        // A folder that exists is a path even without a slash: cwd is the crate root here.
+        assert_eq!(split_name_line("code src"), ("code".into(), Some("src".into())));
+    }
+
+    #[test]
+    fn a_bare_directory_takes_its_own_name() {
+        assert_eq!(split_name_line("/tmp"), ("tmp".into(), Some("/tmp".into())));
+    }
 
     /// Everything the bar draws over the sidebar is as wide as the pane under
     /// it, so the divider that follows lands on the pane edge — open or shut.

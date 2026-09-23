@@ -62,8 +62,7 @@ pub fn path(name: &str) -> PathBuf {
 
 /// Read the running server into a snapshot.
 pub fn capture() -> Snap {
-    let sessions = tmux::sessions();
-    let panes = tmux::panes();
+    let (sessions, panes) = tmux::roster();
     let mut spaces = vec![];
 
     for s in &sessions {

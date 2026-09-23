@@ -37,7 +37,7 @@ const KNOWN: &[&str] = &[
     "claude", "codex", "opencode", "codehamr", "hamr", "aider", "gemini", "pi", "goose",
     "cursor-agent", "copilot", "hermes", "grok", "amp", "kimi",
 ];
-const SHELLS: &[&str] = &["zsh", "bash", "fish", "sh", "nu", "login", "tmux", "script"];
+const SHELLS: &[&str] = &["zsh", "bash", "fish", "sh", "nu", "login", "tmux", "script", "flokr"];
 
 fn looks_like_version(s: &str) -> bool {
     // Claude Code installs as ~/.local/share/claude/versions/2.1.270 → command shows as "2.1.270"
