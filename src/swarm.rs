@@ -62,7 +62,8 @@ fn parse_status(s: &str) -> Result<Status, String> {
         "idle" => Ok(Status::Idle),
         "blocked" => Ok(Status::Blocked),
         "done" => Ok(Status::Done),
-        _ => Err(format!("unknown status '{s}' (working|idle|blocked|done)")),
+        "serving" => Ok(Status::Serving),
+        _ => Err(format!("unknown status '{s}' (working|idle|blocked|done|serving)")),
     }
 }
 

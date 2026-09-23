@@ -39,7 +39,7 @@ use crate::tmux::{self, Pane};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 struct SpaceRow {
@@ -236,6 +236,7 @@ struct Palette {
     blocked: Color,
     done: Color,
     idle: Color,
+    serving: Color,
     /// The one faded white every agent logo is drawn in.
     icon: Color,
     /// The space and tab marks on an agent's row.
@@ -246,6 +247,9 @@ struct Palette {
     /// The CPU graph's lines, front to back. Its length is how many lines the
     /// graph draws — see [`config::Theme::graph`].
     graph: Vec<Color>,
+    /// One colour a space, in the order the spaces are listed. Never empty:
+    /// a theme that names none gets the space tag's hue for every dot.
+    space_dots: Vec<Color>,
 }
 
 impl Palette {
@@ -270,6 +274,7 @@ impl Palette {
             blocked: c(&t.blocked),
             done: c(&t.done),
             idle: c(&t.idle),
+            serving: c(&t.serving),
             icon: c(&t.icon),
             space_tag: c(&t.space_tag),
             tab_tag: c(&t.tab_tag),
@@ -282,7 +287,18 @@ impl Palette {
                 g if g.is_empty() => vec![c(&t.text)],
                 g => g,
             },
+            space_dots: match t.space_dots.iter().map(|h| c(h)).collect::<Vec<Color>>() {
+                d if d.is_empty() => vec![c(&t.space_tag)],
+                d => d,
+            },
         }
+    }
+
+    /// The colour of the `i`th space's dot. Identity, not status: the same
+    /// space is the same colour whatever is running in it, and neighbours
+    /// differ for as long as the theme has colours to hand out.
+    fn space_dot(&self, i: usize) -> Color {
+        self.space_dots[i % self.space_dots.len()]
     }
 
     /// The colour a load reads in. The status hues again, on purpose: a machine
@@ -304,6 +320,7 @@ impl Palette {
             Some(Status::Blocked) => self.blocked,
             Some(Status::Done) => self.done,
             Some(Status::Idle) => self.idle,
+            Some(Status::Serving) => self.serving,
             _ => self.dim,
         }
     }
@@ -316,6 +333,13 @@ impl Palette {
             Some(Status::Working) => match ms {
                 Some(ms) => icons::spin_frame(ms),
                 None => icons::SPIN[0],
+            },
+            // A server's own motion: a dot on its rounds, not a spinner. The
+            // spinner is the sidebar's word for work, and a dev server never
+            // finishes, so it must not wear the glyph that says "wait".
+            Some(Status::Serving) => match ms {
+                Some(ms) => icons::serve_frame(ms),
+                None => icons::SERVE[0],
             },
             Some(Status::Done) => icons::DONE,
             Some(Status::Blocked) | Some(Status::Idle) => icons::LED,
@@ -330,7 +354,7 @@ impl Palette {
     /// column of spaces all turning makes the tree strobe.
     fn still(st: Option<Status>) -> &'static str {
         match st {
-            Some(Status::Working) => icons::LED,
+            Some(Status::Working) | Some(Status::Serving) => icons::LED,
             _ => Self::glyph(st, None),
         }
     }
@@ -408,6 +432,11 @@ const TRACE_N: usize = 32;
 const FIZZ_MS: u128 = 120;
 /// The label in front of the memory gauge.
 const GAUGE_LABEL: &str = " ram ";
+/// How far up a pane's scrollback to look, once, for a server's banner. A
+/// dev server prints where it listens in its first screen and then logs
+/// every request under it; five hundred lines is an evening of requests.
+const HISTORY_LINES: usize = 500;
+
 /// Repaint cadence for the mark: one tick, one spinner frame. Only the draw
 /// runs this often — the tmux poll behind it stays on its own one-second beat.
 const TICK_MS: u64 = 80;
@@ -593,6 +622,11 @@ struct App {
     /// Each pane's churn, one dot height a poll, newest last: the trace on
     /// the end of a swarm member's row.
     trace: HashMap<String, Vec<u8>>,
+    /// The panes whose scrollback has been read once for a server banner,
+    /// with the command that was running. A server found this way is written
+    /// on the pane (`@flokr_serve`), so the read happens once per program per
+    /// sidebar and never again for a pane that has already said.
+    scanned: HashSet<(String, String)>,
     /// The agents tree, flattened to one node per drawn line.
     tree: Vec<Node>,
     /// What `sel` indexes: the spaces, then the tree's cards and agents in
@@ -715,7 +749,28 @@ impl App {
                 }
             }
             self.lines.insert(p.pane_id.clone(), rows);
-            let raw = status::classify(&kind, &screen, changed);
+            // A server is one until the pane runs something else. The pane
+            // carries the address once any sidebar has seen it; before that,
+            // the screen, and once per program the scrollback, since a server
+            // started before this sidebar was has its banner up there.
+            let known = p.serve.split_once(' ').filter(|(k, _)| *k == kind).map(|(_, a)| a.to_string());
+            let addr = known.clone().or_else(|| {
+                if status::is_known(&kind) {
+                    return None;
+                }
+                status::listen_addr(&screen).or_else(|| {
+                    self.scanned
+                        .insert((p.pane_id.clone(), kind.clone()))
+                        .then(|| status::listen_addr(&tmux::history(&p.pane_id, HISTORY_LINES)))
+                        .flatten()
+                })
+            });
+            match &addr {
+                Some(a) if known.is_none() => tmux::set_pane_opt(&p.pane_id, "@flokr_serve", &format!("{kind} {a}")),
+                None if !p.serve.is_empty() => tmux::unset_pane_opt(&p.pane_id, "@flokr_serve"),
+                _ => {}
+            }
+            let raw = status::classify_at(&kind, &screen, changed, addr.is_some());
             // Every sidebar runs the state machine, not just the one holding
             // the bell: a sidebar that only started watching when it inherited
             // the bell would have to learn every pane from cold, and would be
@@ -743,10 +798,17 @@ impl App {
                     });
                 }
             }
+            // A server's row says where it answers, unless it was named: the
+            // address is the one fact about it that the tab name does not
+            // already carry, and `node` said nothing at all.
+            let task = match (&addr, st, p.name.is_empty()) {
+                (Some(a), Status::Serving, true) => a.clone(),
+                _ => task_label(p, &kind, &agent_tab(p)),
+            };
             agents.push(AgentRow {
                 space: sessions.iter().find(|s| s.name == p.session).map_or_else(|| p.session.clone(), |s| s.label.clone()),
                 tab: agent_tab(p),
-                task: task_label(p, &kind, &agent_tab(p)),
+                task,
                 kind,
                 status: st,
                 pane: p.clone(),
@@ -756,6 +818,7 @@ impl App {
         self.seen.retain(|k, _| panes.iter().any(|p| &p.pane_id == k));
         self.lines.retain(|k, _| panes.iter().any(|p| &p.pane_id == k));
         self.trace.retain(|k, _| panes.iter().any(|p| &p.pane_id == k));
+        self.scanned.retain(|(k, _)| panes.iter().any(|p| &p.pane_id == k));
 
         let mine = self.my_window.clone();
         self.spaces = sessions
@@ -1297,8 +1360,15 @@ impl App {
     /// then a key. Creating used to mean naming a space and typing its path
     /// into the bar before anything happened, which is the one gesture here
     /// that asked you to know something first.
+    ///
+    /// Aimed at this sidebar's own pane, not at the selection. `pick_popup`
+    /// puts the bar on the client watching the target's space, and the tree
+    /// spans every space: with an agent from another space under the cursor,
+    /// the popup opened in the terminal attached over there and the button
+    /// read as doing nothing here. The click came from this pane's client,
+    /// and that is where the bar it asked for belongs.
     fn pick_space(&mut self) {
-        let _ = cli::pick_popup(&self.cfg, "space", self.target_pane().as_deref());
+        let _ = cli::pick_popup(&self.cfg, "space", Some(&self.me));
         self.refresh();
     }
 
@@ -1583,7 +1653,10 @@ impl App {
                     if on { "▌" } else if s.waiting { icons::READY } else { " " },
                     Style::default().fg(if on { p.accent } else { pulse(p.of(s.agg), p.dim, ms) }),
                 ),
-                Span::styled(Palette::still(s.agg), Style::default().fg(p.of(s.agg))),
+                // The space's own colour, not its agents' state: the glyph
+                // still says done or quiet, and the cue in the column before
+                // it still pulses in the status hue when the space wants you.
+                Span::styled(Palette::still(s.agg), Style::default().fg(p.space_dot(i))),
                 Span::raw(" "),
                 Span::styled(fit(&s.label, w.saturating_sub(4)), name),
             ]));
@@ -2219,19 +2292,23 @@ impl App {
         // Four columns wide, and the cue still fits in front of the dot: a
         // collapsed sidebar is the one most likely to be the only flokr left
         // on screen, so it is the last place the news should go missing.
-        let dot = move |st: Option<Status>, waiting: bool, mark: &'static str| {
+        let dot = move |st: Option<Status>, waiting: bool, mark: &'static str, hue: Color| {
             Line::from(vec![
                 Span::styled(
                     if waiting { icons::READY } else { " " },
                     Style::default().fg(pulse(p.of(st), p.dim, ms)),
                 ),
-                Span::styled(mark, Style::default().fg(p.of(st))),
+                Span::styled(mark, Style::default().fg(hue)),
             ])
         };
-        // Spaces hold still here as they do in the open tree; only agents turn.
-        let mut lines: Vec<Line> = self.spaces.iter().map(|s| dot(s.agg, s.waiting, Palette::still(s.agg))).collect();
+        // Spaces hold still here as they do in the open tree, and wear their
+        // own colour there as here; only agents turn, in their status hue.
+        let mut lines: Vec<Line> =
+            self.spaces.iter().enumerate().map(|(i, s)| dot(s.agg, s.waiting, Palette::still(s.agg), p.space_dot(i))).collect();
         lines.push(Line::raw(""));
-        lines.extend(self.agents.iter().map(|a| dot(Some(a.status), a.waiting(), Palette::glyph(Some(a.status), ms))));
+        lines.extend(
+            self.agents.iter().map(|a| dot(Some(a.status), a.waiting(), Palette::glyph(Some(a.status), ms), p.of(Some(a.status)))),
+        );
         let h = area.height;
         // The graph has no room in four columns, but the fact behind it still
         // earns one: a single eighth-block at the foot of the strip, filling as
@@ -2488,6 +2565,7 @@ fn throttle(st: Status, lvl: u8, i: usize, n: usize, hues: &[Color], p: &Palette
     let bar = |l: u8| icons::THROTTLE[(l as usize).min(icons::THROTTLE.len() - 1)];
     match st {
         Status::Working => (bar(lvl.max(1)), hues[i * hues.len() / n.max(1)]),
+        Status::Serving => (bar(1), p.serving),
         Status::Idle | Status::Shell => (bar(0), p.dim),
         Status::Done => (bar(4), p.done),
         Status::Blocked => (bar(4), p.blocked),
@@ -2686,6 +2764,7 @@ pub fn run(cfg: Config) -> Result<(), String> {
         swarm_since: HashMap::new(),
         lines: HashMap::new(),
         trace: HashMap::new(),
+        scanned: HashSet::new(),
         tree: vec![],
         picks: vec![],
         fired: HashMap::new(),
@@ -2894,6 +2973,7 @@ mod tests {
             swarm_since: HashMap::new(),
             lines: HashMap::new(),
             trace: HashMap::new(),
+            scanned: HashSet::new(),
             tree: vec![],
             picks: vec![],
             fired: HashMap::new(),

@@ -139,6 +139,18 @@ pub const SPIN: [&str; 6] = ["⠾", "⠷", "⠯", "⠟", "⠻", "⠽"];
 /// held twice. 80 ms is the cadence terminal spinners settled on: slower reads
 /// as stalled, faster smears the gap away and the cell looks static.
 pub const SPIN_MS: u128 = 480;
+/// A server that is up: a comet running round a two-by-two square. The
+/// middle two rows of the cell only, so it sits at the height of the text
+/// beside it rather than reaching the full four dots the working spinner
+/// does — that one is the big figure, this is the small one, and the size
+/// says which is which before the colour does. Eight frames, alternating
+/// two dots lit and three: every step lights one corner at the head and
+/// drops one at the tail, so the eye reads one thing moving rather than
+/// four pictures shown in turn.
+pub const SERVE: [&str; 8] = ["⠒", "⠲", "⠰", "⠴", "⠤", "⠦", "⠆", "⠖"];
+/// One lap: eight frames at the sidebar's 80 ms tick, the same footing the
+/// working spinner is on, so every redraw is exactly one step of the run.
+pub const SERVE_MS: u128 = 640;
 /// Filled LED for blocked, idle and unknown; colour alone separates them.
 pub const LED: &str = "●";
 /// Work that finished while you were elsewhere.
@@ -194,6 +206,11 @@ pub const TREE_END: &str = "└─";
 /// The spinner frame for a wall-clock instant, so every sidebar agrees on one.
 pub fn spin_frame(ms: u128) -> &'static str {
     SPIN[((ms / (SPIN_MS / SPIN.len() as u128)) % SPIN.len() as u128) as usize]
+}
+
+/// The serving dot's frame at wall-clock `ms`, on the same clock as the spinner.
+pub fn serve_frame(ms: u128) -> &'static str {
+    SERVE[((ms / (SERVE_MS / SERVE.len() as u128)) % SERVE.len() as u128) as usize]
 }
 
 /// Milliseconds since the epoch — the clock both the spinner and the done-hold run on.

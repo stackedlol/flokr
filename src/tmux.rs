@@ -117,6 +117,11 @@ pub struct Pane {
     /// of them watches every pane, so "already said" has to be a fact about
     /// the pane rather than something each sidebar believes on its own.
     pub alert: String,
+    /// @flokr_serve — `command address`, the address a server in this pane was
+    /// seen listening on, by the sidebar that saw it. On the pane, not in a
+    /// sidebar, so the banner may scroll away and the sidebar may restart and
+    /// the server is still known to be up. Stale once the command changes.
+    pub serve: String,
 }
 
 impl Pane {
@@ -164,10 +169,11 @@ fn parse_sessions(out: &str) -> Vec<Session> {
         .collect()
 }
 
-const PANE_FMT: [&str; 21] = [
+const PANE_FMT: [&str; 22] = [
     "#{session_name}", "#{session_attached}", "#{window_id}", "#{window_index}", "#{window_active}", "#{window_name}",
     "#{pane_id}", "#{pane_active}", "#{pane_current_command}", "#{pane_current_path}", "#{pane_title}",
     "#{pane_width}", "#{pane_height}", "#{@flokr_name}", "#{@flokr_agent}", "#{@flokr_sidebar}", "#{@flokr_done}", "#{@flokr_tidied}", "#{@flokr_dagr}", "#{@flokr_alert}", "#{pane_dead}",
+    "#{@flokr_serve}",
 ];
 
 pub fn panes() -> Vec<Pane> {
@@ -195,7 +201,7 @@ fn parse_panes(out: &str) -> Vec<Pane> {
     out.lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split(SEP).collect();
-            if f.len() < 21 { return None; }
+            if f.len() < 22 { return None; }
             // A pane whose process has exited but that tmux is still holding
             // open (`remain-on-exit`) is a corpse with all of flokr's options
             // still set on it. Left in the roster it is a sidebar that holds
@@ -222,9 +228,15 @@ fn parse_panes(out: &str) -> Vec<Pane> {
                 tidied: !f[17].is_empty(),
                 dagr: !f[18].is_empty(),
                 alert: f[19].to_string(),
+                serve: f[21].to_string(),
             })
         })
         .collect()
+}
+
+/// The visible screen with the scrollback above it, back to `lines` ago.
+pub fn history(pane_id: &str, lines: usize) -> String {
+    run(&["capture-pane", "-p", "-S", &format!("-{lines}"), "-t", pane_id]).unwrap_or_default()
 }
 
 /// Visible screen of a pane (no scrollback).

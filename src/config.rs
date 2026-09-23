@@ -80,6 +80,9 @@ pub struct Theme {
     pub blocked: String,
     pub done: String,
     pub idle: String,
+    /// A server that is up and answering. Off the four agent hues, so the one
+    /// row in the tree that is not an agent does not borrow an agent's word.
+    pub serving: String,
     /// Every agent logo is drawn in this one faded white, brand colours left
     /// out on purpose: the logo says which harness, the state glyph says how
     /// it is doing, and only the state glyph is allowed to carry colour.
@@ -106,6 +109,13 @@ pub struct Theme {
     /// your eye, and the four status hues are already spoken for by the rows
     /// above it.
     pub graph: Vec<String>,
+    /// The dot in front of each space, one colour a space, taken from this
+    /// list in order and wrapping round. The dot used to wear the status of
+    /// the agents inside; now it is the space's own mark, so three spaces
+    /// read as three things at a glance and the state lives in the glyph
+    /// and the cue beside it. The bright slots, like the graph, and none of
+    /// the four status hues, so an orange dot never looks like "working".
+    pub space_dots: Vec<String>,
 }
 
 impl Default for Theme {
@@ -139,6 +149,7 @@ impl Default for Theme {
             blocked: "red".into(),
             done: "green".into(),
             idle: "blue".into(),
+            serving: "cyan".into(),
             icon: "brightblack".into(),
             // The two hues the status four leave unused.
             space_tag: "magenta".into(),
@@ -146,6 +157,9 @@ impl Default for Theme {
             // The one bright slot nothing above the graph has claimed.
             swarm: "brightblue".into(),
             graph: ["brightmagenta", "brightyellow", "brightgreen", "brightcyan"]
+                .map(String::from)
+                .to_vec(),
+            space_dots: ["brightmagenta", "brightcyan", "brightyellow", "brightgreen", "brightblue", "brightred"]
                 .map(String::from)
                 .to_vec(),
         }
@@ -292,6 +306,8 @@ cmd = "codehamr"
 # graph = ["brightmagenta", "brightyellow", "brightgreen", "brightcyan"]
 #                          # the CPU graph's lines. As many colours as you name
 #                          # is as many lines it draws, cores split between them.
+# space_dots = ["brightmagenta", "brightcyan", "brightyellow", "brightgreen", "brightblue", "brightred"]
+#                          # the dot in front of each space, one colour a space, in order
 
 # Spaces created on first `flokr`. Add more any time with `flokr space new`.
 # [[spaces]]
