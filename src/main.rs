@@ -13,6 +13,7 @@ mod pick;
 mod snapshot;
 mod swarm;
 mod tmux;
+mod usage;
 
 fn main() {
     crash_log();

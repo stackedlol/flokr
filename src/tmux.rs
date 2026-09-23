@@ -310,12 +310,33 @@ pub fn client_size() -> Option<(u16, u16)> {
 
 /// The client watching `session`, or any client at all. `display-popup` refuses
 /// without one, and a key binding's `run-shell` hands its command no client.
+///
+/// The most recently active one, not the first listed. A session often has two
+/// clients on it — a terminal left attached in another window hours ago and the
+/// one being typed in now — and `list-clients` orders them by nothing useful.
+/// The press that asked for the popup is itself the newest activity on the
+/// client that pressed it, so the popup lands where the hands are, which is
+/// the same pick tmux makes when it chooses a client on its own. Aimed at the
+/// stale terminal, the space picker opened on a screen nobody was looking at
+/// and the button read as doing nothing.
 pub fn client_for(session: Option<&str>) -> Option<String> {
-    let first = |out: String| out.lines().next().map(str::to_string).filter(|s| !s.is_empty());
+    const FMT: &str = "#{client_activity}\t#{client_name}";
     session
-        .and_then(|s| run(&["list-clients", "-t", s, "-F", "#{client_name}"]).ok())
-        .and_then(first)
-        .or_else(|| run(&["list-clients", "-F", "#{client_name}"]).ok().and_then(first))
+        .and_then(|s| run(&["list-clients", "-t", s, "-F", FMT]).ok())
+        .and_then(|o| most_active(&o))
+        .or_else(|| run(&["list-clients", "-F", FMT]).ok().and_then(|o| most_active(&o)))
+}
+
+/// The client name with the latest activity from `activity\tname` lines.
+fn most_active(out: &str) -> Option<String> {
+    out.lines()
+        .filter_map(|l| {
+            let (t, name) = l.split_once('\t')?;
+            if name.is_empty() { return None; }
+            Some((t.trim().parse::<u64>().unwrap_or(0), name.to_string()))
+        })
+        .max_by_key(|(t, _)| *t)
+        .map(|(_, name)| name)
 }
 
 /// The pane this process (or its caller) lives in, if any.
@@ -329,6 +350,18 @@ pub fn current_pane_id() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two terminals on one session: the popup goes to the one being used,
+    /// whatever order tmux lists them in.
+    #[test]
+    fn popup_goes_to_the_client_touched_last() {
+        let out = "1790134874\t/dev/ttys000\n1790170281\t/dev/ttys002\n";
+        assert_eq!(most_active(out).as_deref(), Some("/dev/ttys002"));
+        let out = "1790170281\t/dev/ttys002\n1790134874\t/dev/ttys000\n";
+        assert_eq!(most_active(out).as_deref(), Some("/dev/ttys002"));
+        assert_eq!(most_active(""), None);
+        assert_eq!(most_active("\t\n"), None);
+    }
 
     /// Against whatever server is up: the batched readers say exactly what
     /// the single ones say. `cargo test -- --ignored batched_reads`.

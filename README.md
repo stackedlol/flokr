@@ -375,6 +375,35 @@ the rows first and opens the bar at that height, so one space is four rows and
 reads like renaming a tab, and a screenful of projects is eight rows and a
 scrollbar. Nothing in between is ever padding.
 
+## The greeting
+
+A cold `flokr` builds every space with its main pane on the greeting rather
+than a shell, so what you attach to is the mark and not a prompt that drew
+itself before anyone was watching. It is hamr's startup header worn by flokr:
+the lowercase f cut two cells wide with its shaft run on past the baseline and
+ground to a point, beside `flokr` set in Snell Roundhand Black and resolved
+onto braille cells. Both wear hamr's pink → lilac → mint diagonal, which
+sweeps and settles over three seconds while a shine crosses it, then catches
+the light every few seconds after. Behind it a field of ` .:` resolves out of
+nothing: a glow centred on the mark, roughed with noise and put through an
+ordered dither onto the character grid — the texture hamr bakes into its
+backdrop, computed live here for the pane's own size.
+
+Under the lockup, the week: tokens and prompts by the hour for the last seven
+days, read straight out of Claude Code's own session logs (`~/.claude/projects`)
+and drawn as two braille lines over a row of day names. Each line is scaled to
+its own peak, so the two share a plot on shape. Under that, cards for the three
+projects those logs were most recently written in that are not already spaces:
+`←` `→` and `1`–`3` pick one, `enter` opens a space on it and switches you
+there, and any other key takes the greeting down and puts your login shell in
+its place — the greeting *becomes* the shell, so the pane never notices.
+
+The logs run to a gigabyte, so what each file added to the week is cached in
+`~/.config/flokr/usage-cache.json` against the file's length; a log is
+append-only, so the next greeting scans only what was written since. A cold
+cache reads in about half a second, in the background, while the mark is
+already up.
+
 ## Agents
 
 Agent types are shell commands plus optional env in `~/.config/flokr/config.toml`:
@@ -534,6 +563,7 @@ The run file is found beside the pane's own directory — `run.json`,
 ~/.config/flokr/config.toml   sidebar width, default agent, agent types, icons, colors, cpu graph, spaces
 ~/.config/flokr/tmux.conf     generated once, then yours. `flokr config reset` regenerates it.
 ~/.config/flokr/sounds/       done.* and blocked.* — the alert chimes. flokr ships none.
+~/.config/flokr/usage-cache.json   what each session log added to the greeting's week; safe to delete
 tmux -L flokr                 the server flokr uses; plain tmux commands against it work as usual
 ```
 
