@@ -39,18 +39,13 @@ use std::time::{Duration, Instant, SystemTime};
 // ── the lockup ───────────────────────────────────────────────────────
 
 /// The letter, stroke two cells wide. Hook curling right at the top, the bar
-/// through it, and the shaft carried well below the line and ground to a
-/// point at the bottom: a knife more than a tail.
+/// through it, and the shaft carried a little below the line and ground to
+/// a point at the bottom.
 const MARK: &[&str] = &[
     "      ▄▄██▄",
     "     ██▀ ▀▀",
     "     ██    ",
     "  ▄███████▄",
-    "     ██    ",
-    "     ██    ",
-    "     ██    ",
-    "     ██    ",
-    "     ██    ",
     "     ██    ",
     "     ██    ",
     "     ██    ",
