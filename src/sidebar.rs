@@ -362,6 +362,8 @@ impl Palette {
 
 /// Each section opens with its name and a blank line before its rows.
 const SECTION_TOP: u16 = 2;
+/// Lines a wheel notch scrolls a list by.
+const WHEEL_ROWS: i32 = 1;
 /// The spaces section opens with neither. Its header — the name and the « that
 /// closes the sidebar — is drawn by the top bar, in the column tmux leaves over
 /// this pane, so the row the bar takes off the top of the screen carries the
@@ -597,6 +599,10 @@ struct App {
     sel: usize,
     space_scroll: usize,
     agent_scroll: usize,
+    /// Whether the next draw pulls the selection into view. Set by anything
+    /// that moves `sel`; cleared once the lists have scrolled to it, so a
+    /// wheel scroll away from the selection is not undone on the next frame.
+    follow: bool,
     /// Per-pane alert state, keyed by pane id.
     watch: HashMap<String, Watch>,
     /// Delivery thread. `None` when `notify = false`.
@@ -922,6 +928,7 @@ impl App {
         match (0..n).map(|k| (from + k) % n).find(|&i| self.agents[i].waiting()) {
             Some(i) => {
                 self.sel = self.pick_of_agent(i);
+                self.follow = true;
                 self.go();
             }
             None => self.say("nothing waiting"),
@@ -1436,6 +1443,7 @@ impl App {
             }
             return true;
         }
+        let was = self.sel;
         match code {
             KeyCode::Char('j') | KeyCode::Down => self.sel = (self.sel + 1).min(self.rows().saturating_sub(1)),
             KeyCode::Char('k') | KeyCode::Up => self.sel = self.sel.saturating_sub(1),
@@ -1469,7 +1477,35 @@ impl App {
             KeyCode::Char('c') => self.claim(),
             _ => {}
         }
+        // A key that moved the selection brings it on screen, even one that
+        // left it where it was: `g` at the top of a wheel-scrolled list still
+        // means "show me the top".
+        if self.sel != was || matches!(code, KeyCode::Char('g' | 'G') | KeyCode::Home | KeyCode::End) {
+            self.follow = true;
+        }
         true
+    }
+
+    /// A wheel turn over the pane: scroll the section under the pointer by
+    /// `delta` rows, without moving the selection. The lists keep their own
+    /// offsets, so the tree can be read end to end while the selection stays
+    /// put; the next key that moves it pulls it back on screen.
+    fn wheel(&mut self, row: u16, w: u16, h: u16, delta: i32) {
+        if self.collapsed || self.overlay != Overlay::None {
+            return;
+        }
+        let a = App::geom(Rect { x: 0, y: 0, width: w, height: h }, self.spaces.len(), self.cpu_rows(), self.mem_load().is_some());
+        let turn = |at: usize, len: usize, rows: usize| -> usize {
+            let max = len.saturating_sub(rows);
+            (at as i64 + delta as i64).clamp(0, max as i64) as usize
+        };
+        if row >= a.spaces.y && row < a.spaces.y + a.spaces.height {
+            let rows = Areas::body(a.spaces, SPACE_TOP).height as usize / 2;
+            self.space_scroll = turn(self.space_scroll, self.spaces.len(), rows);
+        } else if row >= a.agents.y && row < a.agents.y + a.agents.height {
+            let rows = Areas::body(a.agents, SECTION_TOP).height as usize;
+            self.agent_scroll = turn(self.agent_scroll, self.tree.len(), rows);
+        }
     }
 
     /// Vertical geometry, as one Layout so draw and click cannot disagree.
@@ -1569,6 +1605,7 @@ impl App {
             let i = i / 2 + self.space_scroll;
             if i < self.spaces.len() {
                 self.sel = i;
+                self.follow = true;
                 self.go();
             }
         } else if row == a.agents.y {
@@ -1587,6 +1624,7 @@ impl App {
             match self.tree.get(i + self.agent_scroll) {
                 Some(Node::Agent { row, .. }) | Some(Node::Tag { row, .. }) | Some(Node::Member { row, .. }) => {
                     self.sel = self.pick_of_agent(*row);
+                    self.follow = true;
                     self.go();
                 }
                 // The head and the foot of a card pick up the card itself —
@@ -1594,6 +1632,7 @@ impl App {
                 // into one of its members.
                 Some(Node::Swarm { id, .. }) | Some(Node::SwarmFoot { id, .. }) => {
                     self.sel = self.pick_of_swarm(*id);
+                    self.follow = true;
                 }
                 _ => {}
             }
@@ -1638,7 +1677,12 @@ impl App {
         // ── spaces ──────────────────────────────────────────────────
         let body = Areas::body(a.spaces, SPACE_TOP);
         let rows = body.height as usize / 2;
-        self.space_scroll = scroll_to(self.space_scroll, self.sel.min(self.spaces.len().saturating_sub(1)), rows);
+        if self.follow {
+            self.space_scroll = scroll_to(self.space_scroll, self.sel.min(self.spaces.len().saturating_sub(1)), rows);
+        }
+        // Never past the end: a list that shrank under a scrolled view
+        // comes back rather than showing blank rows.
+        self.space_scroll = self.space_scroll.min(self.spaces.len().saturating_sub(rows));
         // No header line: the bar above the pane carries it, so the first
         // space sits on the first row of the sidebar rather than a row down
         // from a band of empty bar.
@@ -1714,7 +1758,13 @@ impl App {
             }
             _ => (0, 0),
         };
-        self.agent_scroll = scroll_to(scroll_to(self.agent_scroll, bot, rows), top, rows);
+        if self.follow {
+            self.agent_scroll = scroll_to(scroll_to(self.agent_scroll, bot, rows), top, rows);
+        }
+        self.agent_scroll = self.agent_scroll.min(self.tree.len().saturating_sub(rows));
+        // Both lists have caught up with the selection; from here the wheel
+        // owns the offsets until something moves it again.
+        self.follow = false;
         let icon = Style::default().fg(p.icon);
         // The header doubles as the tray: a count of what has stopped and is
         // waiting on you, on the one line of the section that is always on
@@ -2751,6 +2801,7 @@ pub fn run(cfg: Config) -> Result<(), String> {
         sel: 0,
         space_scroll: 0,
         agent_scroll: 0,
+        follow: true,
         watch: HashMap::new(),
         notifier: None,
         seen: HashMap::new(),
@@ -2842,9 +2893,12 @@ pub fn run(cfg: Config) -> Result<(), String> {
                     app.say(format!("ignored a paste of {} characters", text.chars().count()));
                 }
                 Ok(Event::Mouse(m)) => {
-                    if let MouseEventKind::Down(MouseButton::Left) = m.kind {
-                        let s = term.size().unwrap_or_default();
-                        app.click(m.column, m.row, s.width, s.height);
+                    let s = term.size().unwrap_or_default();
+                    match m.kind {
+                        MouseEventKind::Down(MouseButton::Left) => app.click(m.column, m.row, s.width, s.height),
+                        MouseEventKind::ScrollDown => app.wheel(m.row, s.width, s.height, WHEEL_ROWS),
+                        MouseEventKind::ScrollUp => app.wheel(m.row, s.width, s.height, -WHEEL_ROWS),
+                        _ => {}
                     }
                 }
                 Ok(Event::Resize(cols, _)) => {
@@ -2960,6 +3014,7 @@ mod tests {
             sel: 0,
             space_scroll: 0,
             agent_scroll: 0,
+            follow: true,
             watch: HashMap::new(),
             notifier: None,
             seen: HashMap::new(),
@@ -3758,6 +3813,58 @@ mod tests {
         assert!(!is_paste(&keys("kkk")));
         assert!(is_paste(&keys("xxx")));
         assert!(is_paste(&keys("nnn")));
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_tree_and_the_keys_take_it_back() {
+        // Ten loose agents in a pane too short to show them all.
+        let mut a = app(Config { animate: false, ..Config::default() }, cpu::Meter::new());
+        a.my_session = "utils".into();
+        a.my_window = "@1".into();
+        a.agents = (0..10).map(|i| squad("utils", &format!("@{i}"), &format!("t{i}"), &format!("a{i}"), Idle)).collect();
+        a.find_swarms();
+        a.relayout();
+        let (w, h) = (26u16, 16u16);
+        let draw = |a: &mut App| {
+            let mut term = Terminal::new(ratatui::backend::TestBackend::new(w, h)).expect("a terminal");
+            term.draw(|f| a.draw(f)).expect("a frame");
+        };
+        draw(&mut a);
+        assert_eq!(a.agent_scroll, 0);
+        let g = App::geom(Rect { x: 0, y: 0, width: w, height: h }, a.spaces.len(), a.cpu_rows(), a.mem_load().is_some());
+        let rows = Areas::body(g.agents, SECTION_TOP).height as usize;
+        assert!(a.tree.len() > rows, "the tree must overflow for the wheel to have somewhere to go");
+        // A notch down over the tree moves it, and the next frame leaves it there.
+        a.wheel(g.agents.y + 1, w, h, 1);
+        assert_eq!(a.agent_scroll, 1);
+        draw(&mut a);
+        assert_eq!(a.agent_scroll, 1);
+        assert_eq!(a.sel, 0, "the wheel does not move the selection");
+        // It stops at the end, and a notch up comes back.
+        a.wheel(g.agents.y + 1, w, h, 100);
+        assert_eq!(a.agent_scroll, a.tree.len() - rows);
+        a.wheel(g.agents.y + 1, w, h, -1);
+        assert_eq!(a.agent_scroll, a.tree.len() - rows - 1);
+        // A notch over the spaces leaves the tree alone.
+        let was = a.agent_scroll;
+        a.wheel(g.spaces.y, w, h, -1);
+        assert_eq!(a.agent_scroll, was);
+        // A key that moves the selection pulls it back on screen: no further
+        // than it has to, but the selected row is inside the window.
+        a.key(KeyCode::Char('j'), KeyModifiers::NONE);
+        draw(&mut a);
+        let (top, bot) = a.agent_block(a.sel_agent_index().expect("an agent selected"));
+        assert!(a.agent_scroll <= top && bot < a.agent_scroll + rows, "scroll {} rows {} block {top}..{bot}", a.agent_scroll, rows);
+        assert!(a.agent_scroll < was);
+        // And `g` with the selection already at the top still shows the top.
+        a.key(KeyCode::Char('g'), KeyModifiers::NONE);
+        draw(&mut a);
+        a.wheel(g.agents.y + 1, w, h, 3);
+        draw(&mut a);
+        assert_eq!(a.agent_scroll, 3);
+        a.key(KeyCode::Char('g'), KeyModifiers::NONE);
+        draw(&mut a);
+        assert_eq!(a.agent_scroll, 0);
     }
 
     #[test]
