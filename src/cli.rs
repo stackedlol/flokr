@@ -15,6 +15,8 @@ flokr — ultra-minimal agent command center on tmux
   flokr space ls | rm <name>
   flokr tab new [name] [path]        new project tab in the current space
   flokr tab rename <name>            name the current tab
+  flokr tab move [space]             move the current tab to another space
+  flokr tab close                    close the current tab (the last one is replaced)
   flokr agent new [name] [-a type] [-c path] [--tab]
   flokr agent ls                     name  kind  status  space  tab  pane
   flokr agent wait <name> [--timeout secs]   block until not working
@@ -200,6 +202,26 @@ fn dispatch(a: Args) -> Result<(), String> {
                     if !quiet { println!("{w}"); }
                     Ok(())
                 }
+                "close" | "rm" => tab_close(&cfg, a.opts.get("-t").map(String::as_str)),
+                // No space named: pick one, which is what the tab menu opens.
+                "move" | "mv" => {
+                    let p = resolve_any(a.opts.get("-t").map(String::as_str))?;
+                    let to = rest.join(" ");
+                    let to = match to.trim() {
+                        "" => match crate::pick::move_to(&cfg, &p.session, &p.window_name)? {
+                            Some(s) => s,
+                            None => return Ok(()),
+                        },
+                        t => tmux::sessions()
+                            .into_iter()
+                            .find(|s| s.name == t || s.label == t)
+                            .map(|s| s.name)
+                            .ok_or_else(|| format!("no space {t}"))?,
+                    };
+                    tab_move(&p, &to)?;
+                    if !quiet { println!("{to}"); }
+                    Ok(())
+                }
                 _ => Err(format!("unknown: tab {sub}")),
             }
         }
@@ -382,7 +404,7 @@ pub fn ensure_setup() -> Result<Config, String> {
 /// file has to pick up. `ensure_setup` rewrites anything older, because a conf
 /// that predates a feature silently disables it — the tab strip and tab naming
 /// both live in there. Hand edits survive as long as the stamp is current.
-const CONF_VERSION: u32 = 16;
+const CONF_VERSION: u32 = 19;
 
 /// The flokr binary, quoted for a shell command line.
 pub fn exe_quoted() -> String {
@@ -501,15 +523,20 @@ fn tab_menu() -> String {
     let ask = |what: &str| {
         format!("'display-popup -B -w 100% -h 3 -x 0 -y \"#{{client_height}}\" -E \"{exe} _ask {what}\"'")
     };
-    let items: [(&str, &str, String); 8] = [
+    // `-b` because the picker is a display-popup, which blocks until it closes.
+    let pick = |what: &str| format!("'run-shell -b \"{exe} -q _popup {what} -t #{{pane_id}}\"'");
+    let items: [(&str, &str, String); 10] = [
         ("rename tab", "r", ask("rename")),
+        ("move to space", "m", pick("move")),
         ("", "", String::new()),
         ("new agent", "n", run("agent new -t #{pane_id}")),
         ("new agent in a tab", "N", run("agent new --tab -t #{pane_id}")),
         ("new tab", "t", ask("tab")),
+        // The space bar `prefix s` opens: type a name for a new space, or pick a project.
+        ("new space", "s", pick("space")),
         ("dagr", "d", run("dagr -t #{pane_id}")),
         ("", "", String::new()),
-        ("close tab", "x", "kill-window".into()),
+        ("close tab", "x", run("tab close -t #{pane_id}")),
     ];
     // -O is what makes it stick: without it a menu opened by a mouse binding
     // closes on the button coming back up, so a plain click would open and
@@ -816,6 +843,44 @@ pub fn tab_rename(target: Option<&str>, name: &str) -> Result<String, String> {
     Ok(name.to_string())
 }
 
+/// Close the tab `target` is in.
+///
+/// Closing a space's last tab ends the space, and the client moves on to the
+/// space it was in last (`detach-on-destroy off` in the conf). Only the last
+/// tab of the last space has nowhere to move on to: its end is the server's,
+/// and flokr would be gone from the screen. That one is swapped for a fresh
+/// tab in the same space rather than closed outright.
+pub fn tab_close(cfg: &Config, target: Option<&str>) -> Result<(), String> {
+    let p = resolve_any(target)?;
+    let sessions = tmux::sessions();
+    let only = sessions.len() == 1 && sessions[0].windows <= 1;
+    if only {
+        tab_new(cfg, Some(&p.pane_id), None, None)?;
+    }
+    tmux::run(&["kill-window", "-t", &p.window_id]).map(|_| ())
+}
+
+/// Move the tab `p` is in to the space `to`, agents, sidebar and all.
+///
+/// A tab you are looking at goes with you: the client switches over first, so
+/// moving a space's last tab — which ends that space — never takes the client
+/// down with it. A tab moved from somewhere else just leaves.
+pub fn tab_move(p: &Pane, to: &str) -> Result<(), String> {
+    if p.session == to {
+        return Err("the tab is already in that space".into());
+    }
+    let here = tmux::run(&["display-message", "-p", "#{client_session}\t#{window_id}"]).unwrap_or_default();
+    let follow = here.trim() == format!("{}\t{}", p.session, p.window_id);
+    if follow {
+        tmux::run(&["switch-client", "-t", &format!("{to}:")])?;
+    }
+    tmux::run(&["move-window", "-s", &p.window_id, "-t", &format!("{to}:")])?;
+    if follow {
+        tmux::run(&["select-window", "-t", &p.window_id])?;
+    }
+    Ok(())
+}
+
 // ── agents ───────────────────────────────────────────────────────────
 
 pub fn agent_new(
@@ -1052,9 +1117,17 @@ pub fn dagr_open(window_id: &str) -> Result<(), String> {
 /// the same three rows renaming a tab is when it has as much to say. So the
 /// binding calls flokr, flokr counts, and flokr opens the popup itself.
 pub fn pick_popup(cfg: &Config, what: &str, target: Option<&str>) -> Result<(), String> {
+    let rows = crate::pick::rows(cfg, what);
+    if what == "move" && rows == 0 {
+        return Err("no other space to move this tab to".into());
+    }
     // A list row each, then the line you type on and the hint under it.
-    let h = crate::pick::rows(cfg, what).clamp(1, crate::pick::MAX_ROWS) + 2;
-    let cmd = format!("{} -q {what}", exe_quoted());
+    let h = rows.clamp(1, crate::pick::MAX_ROWS) + 2;
+    // `move` is the one picker that acts on a tab, so it carries which one.
+    let cmd = match (what, target) {
+        ("move", Some(t)) => format!("{} -q tab move -t {t}", exe_quoted()),
+        _ => format!("{} -q {what}", exe_quoted()),
+    };
     let mut args: Vec<String> =
         ["display-popup", "-B", "-w", "100%", "-h", &h.to_string(), "-x", "0", "-y", "#{client_height}", "-E", &cmd]
             .iter()

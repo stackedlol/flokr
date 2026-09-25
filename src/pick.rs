@@ -18,7 +18,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::prelude::*;
 use ratatui::widgets::Paragraph;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 pub struct Item {
     /// What the user reads and what the filter matches against.
@@ -54,12 +54,26 @@ fn score(hay: &str, pat: &str) -> Option<i32> {
     (i == p.len()).then(|| -(first.unwrap_or(0) + gaps + hits as i32))
 }
 
+/// What the delete key does to a row, for a list whose rows can be closed.
+///
+/// `what` names the row it would close, or `None` for a row that is not
+/// the kind this list closes — a project in the space picker is a directory,
+/// and there is nothing to delete. `run` does it.
+pub struct Delete<'a> {
+    pub what: &'a dyn Fn(&Item) -> Option<String>,
+    pub run: &'a dyn Fn(&Item) -> Result<(), String>,
+}
+
+/// How long the first press of the delete key waits for the second, the
+/// same three seconds the sidebar gives `x` on a space.
+const ARM: Duration = Duration::from_secs(3);
+
 /// Show `items`, let the user filter and choose one. `None` if they escaped.
 pub fn choose(cfg: &Config, title: &str, items: Vec<Item>) -> Result<Option<String>, String> {
     if items.is_empty() {
         return Err("nothing to pick".into());
     }
-    pick(cfg, title, items, None)
+    pick(cfg, title, items, None, None)
 }
 
 /// `choose`, plus a row built out of whatever is typed.
@@ -73,15 +87,17 @@ pub fn choose_or_type(
     title: &str,
     items: Vec<Item>,
     live: &dyn Fn(&str) -> Option<Item>,
+    del: Option<&Delete>,
 ) -> Result<Option<String>, String> {
-    pick(cfg, title, items, Some(live))
+    pick(cfg, title, items, Some(live), del)
 }
 
 fn pick(
     cfg: &Config,
     title: &str,
-    items: Vec<Item>,
+    mut items: Vec<Item>,
     live: Option<&dyn Fn(&str) -> Option<Item>>,
+    del: Option<&Delete>,
 ) -> Result<Option<String>, String> {
     let c = |h: &str| config::color(h);
     let (dim, accent) = (c(&cfg.theme.dim), c(&cfg.theme.accent));
@@ -95,6 +111,11 @@ fn pick(
     let mut term = ratatui::init();
     let mut query = String::new();
     let mut at = 0usize;
+    // The row the delete key was pressed on once, and when. A second press on
+    // the same row inside `ARM` closes it; anything else lets it lapse.
+    let mut armed: Option<(String, Instant)> = None;
+    // What the last delete said, in place of the hint until the next key.
+    let mut note: Option<String> = None;
 
     let out = loop {
         // Rank on every keystroke: the lists here are tens of rows, not millions.
@@ -162,12 +183,18 @@ fn pick(
                 .style(ground),
                 line,
             );
+            let hint = match &note {
+                Some(n) => format!("  {n}"),
+                None => format!(
+                    "  {title}  ·  {} of {}    enter  open{}    esc  cancel",
+                    (at + 1).min(shown.len().max(1)),
+                    shown.len(),
+                    if del.is_some() { "    ^x  close" } else { "" },
+                ),
+            };
+            let tone = if note.is_some() { accent } else { dim };
             f.render_widget(
-                Paragraph::new(Line::from(Span::styled(
-                    format!("  {title}  ·  {} of {}    enter  open    esc  cancel", (at + 1).min(shown.len().max(1)), shown.len()),
-                    ground.fg(dim),
-                )))
-                .style(ground),
+                Paragraph::new(Line::from(Span::styled(hint, ground.fg(tone)))).style(ground),
                 foot,
             );
         }) {
@@ -177,7 +204,33 @@ fn pick(
         match event::read() {
             Ok(Event::Key(k)) if k.kind != KeyEventKind::Release => {
                 let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+                note = None;
+                let delete = matches!(k.code, KeyCode::Delete) || (ctrl && k.code == KeyCode::Char('x'));
+                if !delete {
+                    armed = None;
+                }
                 match k.code {
+                    _ if delete => {
+                        let Some(d) = del else { continue };
+                        let Some(it) = shown.get(at).map(|(it, _)| *it) else { continue };
+                        let Some(what) = (d.what)(it) else {
+                            note = Some(format!("{} is not open, nothing to close", it.label));
+                            continue;
+                        };
+                        let value = it.value.clone();
+                        let again = matches!(&armed, Some((v, t)) if *v == value && t.elapsed() < ARM);
+                        if !again {
+                            armed = Some((value, Instant::now()));
+                            note = Some(format!("^x again closes {what}"));
+                            continue;
+                        }
+                        armed = None;
+                        note = Some(match (d.run)(it) {
+                            Ok(()) => format!("closed {what}"),
+                            Err(e) => format!("error: {e}"),
+                        });
+                        items.retain(|x| x.value != value);
+                    }
                     KeyCode::Esc => break Ok(None),
                     KeyCode::Char('c' | 'g') if ctrl => break Ok(None),
                     KeyCode::Enter => break Ok(shown.get(at).map(|(it, _)| it.value.clone())),
@@ -219,6 +272,8 @@ pub fn rows(cfg: &Config, what: &str) -> usize {
             sessions.len() + projects(cfg, &open).len() + 1
         }
         "jump" => tmux::sessions().len() + tmux::panes().iter().filter(|p| !p.sidebar).count(),
+        // Every space but the one the tab is already in.
+        "move" => tmux::sessions().len().saturating_sub(1),
         // Scrollback tokens: there are always more than the bar can show.
         _ => MAX_ROWS,
     }
@@ -391,7 +446,27 @@ pub fn spaces(cfg: &Config) -> Result<(), String> {
         })
     };
 
-    let Some(hit) = choose_or_type(cfg, "space", items, &live)? else { return Ok(()) };
+    // Closing is the other half of the list: the spaces it opens are the
+    // spaces worth tidying, and here they are all in one column at once
+    // instead of one a row down the sidebar. A project row is a directory
+    // with no space on it, so there is nothing there to close.
+    let what = |it: &Item| it.value.strip_prefix("go:").map(|_| format!("space {}", it.label));
+    let run = |it: &Item| -> Result<(), String> {
+        let name = it.value.strip_prefix("go:").ok_or("not a space")?;
+        // Closing the space this bar was opened over would take the client with
+        // it — tmux detaches a client whose session dies — so move it onto
+        // another space first, the way closing a tab lands you on the next one.
+        let mine = tmux::run(&["display-message", "-p", "#{client_session}"]).unwrap_or_default();
+        if mine.trim() == name {
+            if let Some(next) = tmux::sessions().into_iter().find(|s| s.name != name) {
+                let _ = tmux::run(&["switch-client", "-t", &format!("{}:", next.name)]);
+            }
+        }
+        tmux::run(&["kill-session", "-t", &format!("{name}:")]).map(|_| ())
+    };
+    let del = Delete { what: &what, run: &run };
+
+    let Some(hit) = choose_or_type(cfg, "space", items, &live, Some(&del))? else { return Ok(()) };
     let (what, arg) = hit.split_once(':').ok_or("bad pick")?;
     let name = match what {
         // One directory is one space: a path typed out by hand may already have
@@ -462,6 +537,31 @@ pub fn jump(cfg: &Config) -> Result<(), String> {
         tmux::run(&["select-pane", "-t", &p.pane_id])?;
     }
     Ok(())
+}
+
+// ── move ─────────────────────────────────────────────────────────────
+
+/// Pick the space the tab `tab`, now in the space `from`, moves to. Every
+/// other space, laid out as the space picker lays them out; `None` if escaped.
+pub fn move_to(cfg: &Config, from: &str, tab: &str) -> Result<Option<String>, String> {
+    let items: Vec<Item> = tmux::sessions()
+        .into_iter()
+        .filter(|s| s.name != from)
+        .map(|s| {
+            let tabs = format!("{} tab{}", s.windows, if s.windows == 1 { "" } else { "s" });
+            let branch = status::git_branch(&s.path).unwrap_or_default();
+            let detail = [tabs, branch, tilde(&s.path)]
+                .into_iter()
+                .filter(|x| !x.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            Item { label: s.label, detail, value: s.name }
+        })
+        .collect();
+    if items.is_empty() {
+        return Err("no other space to move this tab to".into());
+    }
+    choose(cfg, &format!("move {tab} to"), items)
 }
 
 // ── grab ─────────────────────────────────────────────────────────────

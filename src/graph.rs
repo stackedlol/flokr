@@ -174,6 +174,31 @@ pub fn spark(levels: &[u8], cells: usize) -> String {
         .collect()
 }
 
+/// `spark` in the graph's colours: each cell wears the hue its taller sample
+/// reaches, the first colour at the ceiling and the last on the floor, so a
+/// trace reads in the same bands the CPU graph stacks its lines in.
+pub fn spark_hued(levels: &[u8], cells: usize, colors: &[Color]) -> Vec<Span<'static>> {
+    let take = levels.len().min(cells * CW);
+    let data = &levels[levels.len() - take..];
+    let lead = cells * CW - take;
+    let mut spans: Vec<Span> = vec![];
+    for (x, ch) in spark(levels, cells).chars().enumerate() {
+        let peak = (0..CW)
+            .filter_map(|c| (x * CW + c).checked_sub(lead).map(|i| (data[i] as usize).min(CH)))
+            .max()
+            .unwrap_or(0);
+        let hue = (peak > 0 && !colors.is_empty()).then(|| colors[(CH - peak) * colors.len() / CH]);
+        match (spans.last_mut(), hue) {
+            (Some(last), h) if last.style.fg == h => last.content.to_mut().push(ch),
+            _ => spans.push(match hue {
+                Some(c) => Span::styled(ch.to_string(), Style::default().fg(c)),
+                None => Span::raw(ch.to_string()),
+            }),
+        }
+    }
+    spans
+}
+
 /// Eighths of a block, for the load meter the collapsed sidebar draws in place
 /// of the graph. `▁` is a machine ticking over and `█` is one flat out.
 const BARS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
@@ -258,6 +283,17 @@ mod tests {
         assert_eq!(spark(&[], 3), "   ");
         // Heights past the cell's four rows are the ceiling.
         assert_eq!(spark(&[9, 9], 1), "⣿");
+    }
+
+    #[test]
+    fn a_hued_spark_bands_by_height() {
+        let hues = [Color::Magenta, Color::Yellow, Color::Green, Color::Cyan];
+        let out = spark_hued(&[4, 4, 1, 1, 0, 0, 2, 3], 4, &hues);
+        let text: String = out.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, spark(&[4, 4, 1, 1, 0, 0, 2, 3], 4));
+        let fg: Vec<Option<Color>> = out.iter().map(|s| s.style.fg).collect();
+        // Ceiling, floor, the blank cell, then the taller of the last pair.
+        assert_eq!(fg, vec![Some(Color::Magenta), Some(Color::Cyan), None, Some(Color::Yellow)]);
     }
 
     #[test]

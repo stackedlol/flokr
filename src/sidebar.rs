@@ -91,7 +91,7 @@ enum Node {
     /// `└─` instead of branching with `├─`.
     Tag { row: usize, indent: usize, space: bool, last: bool },
     /// The head of a swarm's card: its top edge, wearing the space's name
-    /// and the throttles — one bar per member. See [`Swarm`].
+    /// and the harness logo. See [`Swarm`].
     Swarm { id: usize, indent: usize },
     /// One member of a swarm, between the card's walls. Selectable like an
     /// agent.
@@ -120,8 +120,8 @@ enum Pick {
 /// swarm, whatever they are called and whichever tabs they sit in: the
 /// point of `swarm spawn -n 4` is four agents on one job, and drawn as four
 /// agents with two tag lines each that is twelve rows saying one thing. The
-/// tree draws the thing instead: a card. Its top edge wears the space's name
-/// and a throttle bar per member, the members sit between its walls one
+/// tree draws the thing instead: a card. Its top edge wears the space's name,
+/// the members sit between its walls one
 /// row each with a trace of their own output at the end, and its bottom
 /// edge names the tab once and says how long the swarm has been at it.
 struct Swarm {
@@ -1049,41 +1049,32 @@ impl App {
     /// says something. A space header appears when more than one space has
     /// agents in it; a tab header only when a tab holds more than one, since a
     /// header over a single agent is just the agent's own line written twice.
+    ///
+    /// Swarms come first, above every space: a swarm is the most going on in
+    /// the section, and a card buried under a space's loose agents is the one
+    /// thing you had to scroll for. Each card names its space on its own top
+    /// edge, so none of them needs a header, and the headers below count only
+    /// the loose agents they sit over.
     fn build_tree(&self) -> Vec<Node> {
-        let spaces: Vec<&String> = uniq(self.agents.iter().map(|a| &a.space));
-        let show_space = spaces.len() > 1;
         // Which swarm, if any, each agent belongs to.
         let mut member_of: Vec<Option<usize>> = vec![None; self.agents.len()];
+        let mut out: Vec<Node> = vec![];
         for (id, sw) in self.swarms.iter().enumerate() {
+            out.push(Node::Swarm { id, indent: 0 });
             for &m in &sw.members {
                 member_of[m] = Some(id);
+                out.push(Node::Member { id, row: m, indent: 0 });
             }
+            out.push(Node::SwarmFoot { id });
         }
-        let mut out: Vec<Node> = vec![];
+        let loose = || self.agents.iter().enumerate().filter(|(i, _)| member_of[*i].is_none());
+        let show_space = uniq(loose().map(|(_, a)| &a.space)).len() > 1;
         let (mut space, mut tab) = (String::new(), String::new());
-        for (i, a) in self.agents.iter().enumerate() {
+        for (i, a) in loose() {
             if show_space && a.space != space {
                 out.push(Node::Group { label: a.space.clone(), here: a.pane.session == self.my_session });
                 space = a.space.clone();
                 tab = String::new();
-            }
-            if let Some(id) = member_of[i] {
-                let sw = &self.swarms[id];
-                // The whole block is drawn where its first member falls; the
-                // rest were drawn with it.
-                if sw.members[0] != i {
-                    continue;
-                }
-                let indent = show_space as usize;
-                out.push(Node::Swarm { id, indent });
-                for &m in &sw.members {
-                    out.push(Node::Member { id, row: m, indent });
-                }
-                out.push(Node::SwarmFoot { id });
-                // A tab header over whatever loose agent shares a member's
-                // tab starts fresh under the block.
-                tab = String::new();
-                continue;
             }
             let crowded = self
                 .agents
@@ -1098,12 +1089,12 @@ impl App {
             }
             let indent = show_space as usize + crowded as usize;
             out.push(Node::Agent { row: i, indent });
-            // Every agent carries both tags, header or no header. A header
-            // groups a run of agents; the tags say where this one is, on its
-            // own row, and that is worth a repeated word — an agent you can
-            // see has to name its space and its tab without you scrolling up
-            // to a header to find out which run it fell under.
-            out.push(Node::Tag { row: i, indent, space: true, last: false });
+            // Every agent names its tab on its own row. It names its space
+            // too, unless a space header already does so right above it: the
+            // same word twice in three rows is noise, not a reminder.
+            if !show_space {
+                out.push(Node::Tag { row: i, indent, space: true, last: false });
+            }
             out.push(Node::Tag { row: i, indent, space: false, last: true });
         }
         out
@@ -1156,6 +1147,47 @@ impl App {
 
     fn say(&mut self, s: impl Into<String>) {
         self.msg = Some((s.into(), Instant::now()));
+    }
+
+    /// Hand a paste that landed here to the agent in this tab, and go there.
+    ///
+    /// A terminal drops a file on whichever pane has focus, not on the pane
+    /// under the pointer — it has no way to say where the drop was — and the
+    /// sidebar has focus every time a row in it is clicked. So a screenshot
+    /// dragged onto the agent's prompt came here instead, where every letter
+    /// is a command and the whole thing was thrown away. Nothing typed into a
+    /// sidebar is meant for a sidebar at that length, so it goes where it was
+    /// aimed: bracketed, as if it had been dropped there, which is what makes
+    /// Claude Code and friends take a path as an image.
+    fn hand_off(&mut self, text: &str) {
+        let fmt = "#{pane_id}\t#{pane_last}\t#{pane_in_mode}";
+        let flags: Vec<(String, bool, bool)> = tmux::run(&["list-panes", "-t", &self.my_window, "-F", fmt])
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                (f.len() == 3).then(|| (f[0].to_string(), f[1] == "1", f[2] == "1"))
+            })
+            .collect();
+        let panes: Vec<Pane> = tmux::panes().into_iter().filter(|p| p.window_id == self.my_window).collect();
+        let last = |id: &str| flags.iter().any(|(p, l, _)| p == id && *l);
+        let Some(to) = drop_target(&panes, &last) else {
+            self.say(format!("ignored a paste of {} characters", text.chars().count()));
+            return;
+        };
+        // A pane scrolled back is in copy mode, which would read the path as
+        // copy-mode keys; bring it back to its prompt first.
+        if flags.iter().any(|(p, _, m)| *p == to.pane_id && *m) {
+            let _ = tmux::run(&["send-keys", "-X", "-t", &to.pane_id, "cancel"]);
+        }
+        let sent = tmux::run(&["set-buffer", "-b", "flokr-drop", "--", text])
+            .and_then(|_| tmux::run(&["paste-buffer", "-p", "-d", "-b", "flokr-drop", "-t", &to.pane_id]));
+        match sent {
+            Ok(_) => {
+                let _ = tmux::run(&["select-pane", "-t", &to.pane_id]);
+            }
+            Err(e) => self.say(format!("paste: {e}")),
+        }
     }
 
     fn sel_space(&self) -> Option<&SpaceRow> {
@@ -1708,8 +1740,12 @@ impl App {
             // you are sitting in filled, then the branch. It is the same
             // square the agents tree hangs off a tab tag, so the counter needs
             // no legend — and a glance at the space says how much is open
-            // inside it without any of the tabs having to be listed.
+            // inside it without any of the tabs having to be listed. The
+            // squares wear the space's dot colour, so the counter reads as
+            // that space's and not as a grey row between two names; filled
+            // over hollow is what says which tab you are in.
             let (marks, more) = tab_marks(s.tabs, s.here, TAB_MARKS_MAX.min(w.saturating_sub(4)));
+            let hue = p.space_dot(i);
             let mut sub = vec![
                 Span::styled(if on { "▌" } else { " " }, Style::default().fg(p.accent)),
                 Span::raw("  "),
@@ -1719,9 +1755,7 @@ impl App {
                 used += 1;
                 sub.push(Span::styled(
                     if *filled { icons::TAB_HERE } else { icons::TAB_MARK },
-                    Style::default()
-                        .fg(if *filled { p.accent } else { p.swarm })
-                        .add_modifier(if *filled { bold } else { Modifier::DIM }),
+                    Style::default().fg(hue).add_modifier(if *filled { bold } else { Modifier::empty() }),
                 ));
             }
             if more > 0 {
@@ -1944,7 +1978,7 @@ impl App {
                     ));
                     if let Some(t) = trace {
                         spans.push(Span::raw(" ".repeat(gap + 1)));
-                        spans.push(Span::styled(t, Style::default().fg(p.of(Some(ag.status)))));
+                        spans.extend(t);
                     }
                     Line::from(spans)
                 }
@@ -2037,7 +2071,7 @@ impl App {
     }
 
     /// One swarm's card: a rounded border in the swarm hue round the rows
-    /// its members took. The head wears the space's name and the throttles, the
+    /// its members took. The head wears the space's name and the logo, the
     /// foot the tab and the swarm's age, each fitted to the edge it rides.
     /// `borders` is the sides still on screen; `picked` the row of the
     /// selected member, if it is one of these and in view; `held` says the
@@ -2049,20 +2083,10 @@ impl App {
         let states: Vec<Status> = sw.members.iter().map(|&m| self.agents[m].status).collect();
         let logo = sw.kind.as_deref().map(|k| icons::logo(k, self.icons)).filter(|l| !l.is_empty());
         let inner = (rect.width as usize).saturating_sub(2);
-        let n = sw.members.len();
-        // ` ⬢ utils ` on the left of the top edge; the logo, once, and the
-        // throttles on the right. They want a cell a member, and when the
-        // name would be squeezed to nothing for it a count says the same in
-        // two cells.
-        let count = format!("×{n}");
-        let logo_w = logo.as_ref().map_or(0, |_| 2);
-        let mut hive = true;
-        let mut stem_max = inner.saturating_sub(4 + 2 + logo_w + n);
-        if stem_max < 4 {
-            hive = false;
-            stem_max = inner.saturating_sub(4 + 2 + logo_w + count.chars().count());
-        }
-        let stem = fit(&sw.stem, stem_max.max(1));
+        // ` ⬢ utils ` on the left of the top edge and the logo, once, on the
+        // right; the edge itself runs unbroken between them.
+        let logo_w = logo.as_ref().map_or(0, |l| l.chars().count() + 2);
+        let stem = fit(&sw.stem, inner.saturating_sub(4 + logo_w).max(1));
         // Bold when it is the space under your feet, the way the group
         // headers say so; the hue is the card's either way — until the card
         // itself is picked, when the head comes up in the selection's hue,
@@ -2078,26 +2102,10 @@ impl App {
                 hue
             },
         ));
-        let mut head_r: Vec<Span> = vec![Span::raw(" ")];
-        if let Some(l) = logo {
-            head_r.push(Span::styled(format!("{l} "), Style::default().fg(p.icon)));
-        }
-        if hive {
-            // One throttle a member: a vertical bar at the height of its
-            // screen's latest churn, in the graph's hues left to right the
-            // way the ram gauge's body runs through them — a working member
-            // rides up and down with its output, an idle one sits at the
-            // floor, and one that needs you wears the blocked hue instead.
-            let hues = &p.graph;
-            for (i, (st, &m)) in states.iter().zip(&sw.members).enumerate() {
-                let lvl = self.trace.get(&self.agents[m].pane.pane_id).and_then(|t| t.last().copied()).unwrap_or(0);
-                let (glyph, hue) = throttle(*st, lvl, i, n, hues, p);
-                head_r.push(Span::styled(glyph, Style::default().fg(hue)));
-            }
-        } else {
-            head_r.push(Span::styled(count, hue.add_modifier(bold)));
-        }
-        head_r.push(Span::raw(" "));
+        let head_r: Vec<Span> = match logo {
+            Some(l) => vec![Span::styled(format!(" {l} "), Style::default().fg(p.icon))],
+            None => vec![],
+        };
         // ` ▫ haus ▪▫▫ ` on the left of the bottom edge, in the card's own
         // hue at the tab's weight, with the square-per-tab counter a space
         // row wears when the members are spread over several; the age on
@@ -2144,11 +2152,12 @@ impl App {
     }
 
     /// The trace on the end of a member's row: the last `TRACE_CELLS` cells
-    /// of its pane's churn, blank where no sample has arrived yet.
-    fn trace_of(&self, pane: &str) -> String {
+    /// of its pane's churn in the CPU graph's hues, banded by height, blank
+    /// where no sample has arrived yet.
+    fn trace_of(&self, pane: &str) -> Vec<Span<'static>> {
         match self.trace.get(pane) {
-            Some(t) => graph::spark(t, TRACE_CELLS),
-            None => " ".repeat(TRACE_CELLS),
+            Some(t) => graph::spark_hued(t, TRACE_CELLS, &self.pal.graph),
+            None => vec![Span::raw(" ".repeat(TRACE_CELLS))],
         }
     }
 
@@ -2605,23 +2614,6 @@ fn arc_frame(ms: Option<u128>, k: usize) -> &'static str {
     }
 }
 
-/// One throttle on a card's head: the bar glyph and hue for member `i` of
-/// `n`, whose screen last moved at churn level `lvl` (0 for no sample yet).
-/// A working member's bar stands at its level in the graph hue its place in
-/// the row lands on, so a swarm of four wears the whole palette; done holds
-/// full in the done hue, blocked full in the blocked hue, and idle rests on
-/// the floor, dim.
-fn throttle(st: Status, lvl: u8, i: usize, n: usize, hues: &[Color], p: &Palette) -> (&'static str, Color) {
-    let bar = |l: u8| icons::THROTTLE[(l as usize).min(icons::THROTTLE.len() - 1)];
-    match st {
-        Status::Working => (bar(lvl.max(1)), hues[i * hues.len() / n.max(1)]),
-        Status::Serving => (bar(1), p.serving),
-        Status::Idle | Status::Shell => (bar(0), p.dim),
-        Status::Done => (bar(4), p.done),
-        Status::Blocked => (bar(4), p.blocked),
-    }
-}
-
 /// The dots of a braille cell the gauge is allowed to use: the two middle
 /// rows of the four, so the field is a slim band through the row rather than
 /// a block the full height of it. A row of text is the thinnest thing a
@@ -2852,8 +2844,9 @@ pub fn run(cfg: Config) -> Result<(), String> {
     // agent, `x` kills a pane or a whole session. A paste is a string of those
     // letters, so a screenshot path dropped on the sidebar by mistake used to
     // start agents and kill sessions as fast as it could be read. With
-    // bracketed paste on, tmux wraps a paste and it arrives as one event that
-    // is thrown away whole.
+    // bracketed paste on, tmux wraps a paste and it arrives as one event, and
+    // none of it is run: it goes on whole to the agent it was dropped for.
+    // See `App::hand_off`.
     let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableBracketedPaste);
     let mut last = Instant::now();
     let mut last_save = Instant::now();
@@ -2874,12 +2867,12 @@ pub fn run(cfg: Config) -> Result<(), String> {
                     // as a burst of keys, back to back on the pty. Nobody types
                     // three letters in the gap a paste leaves between two of
                     // them; a run that deep is a paste, and it is dropped whole.
+                    // Either way it is text for an agent, not keys for here,
+                    // and it goes on to one.
                     let burst = drain_burst(k);
-                    if hush.elapsed() < Duration::from_millis(HUSH_MS) {
+                    if hush.elapsed() < Duration::from_millis(HUSH_MS) || is_paste(&burst) {
                         hush = Instant::now();
-                    } else if is_paste(&burst) {
-                        hush = Instant::now();
-                        app.say(format!("ignored a paste of {} characters", burst.len()));
+                        app.hand_off(&burst_text(&burst));
                     } else {
                         let mut quit = false;
                         for k in burst {
@@ -2890,7 +2883,7 @@ pub fn run(cfg: Config) -> Result<(), String> {
                 }
                 Ok(Event::Paste(text)) => {
                     hush = Instant::now();
-                    app.say(format!("ignored a paste of {} characters", text.chars().count()));
+                    app.hand_off(&text);
                 }
                 Ok(Event::Mouse(m)) => {
                     let s = term.size().unwrap_or_default();
@@ -2966,9 +2959,10 @@ fn drain_burst(first: KeyEvent) -> Vec<KeyEvent> {
 ///
 /// Three keys in one burst is nobody's typing, with one exception: a key held
 /// down repeats, and a run of the same movement key is someone leaning on `j`
-/// to scroll, which is honoured. Any other run is thrown away, because every
-/// letter here does something and a screenshot path dropped on the sidebar
-/// used to start agents and close sessions as fast as it could be read.
+/// to scroll, which is honoured. Any other run is handed on to the agent it
+/// was dropped for rather than run, because every letter here does something
+/// and a screenshot path dropped on the sidebar used to start agents and close
+/// sessions as fast as it could be read.
 fn is_paste(burst: &[KeyEvent]) -> bool {
     if burst.len() < PASTE_DEPTH {
         return false;
@@ -2976,6 +2970,35 @@ fn is_paste(burst: &[KeyEvent]) -> bool {
     let first = burst[0].code;
     let held = burst.iter().all(|k| k.code == first);
     !(held && matches!(first, KeyCode::Char('j' | 'k')))
+}
+
+/// Where a paste that landed on the sidebar belongs, out of `panes`, the rest
+/// of this tab: the agent you were last in, then any agent, then whatever pane
+/// you were last in, then any pane at all. `last` says which one tmux has as
+/// the pane focus came from. A drop is nearly always a screenshot for an
+/// agent, so an agent wins over the shell split you happened to touch last.
+fn drop_target<'a>(panes: &'a [Pane], last: &dyn Fn(&str) -> bool) -> Option<&'a Pane> {
+    let main: Vec<&Pane> = panes.iter().filter(|p| !p.sidebar).collect();
+    let agent = |p: &Pane| status::kind(p).is_some();
+    main.iter()
+        .find(|p| agent(p) && last(&p.pane_id))
+        .or_else(|| main.iter().find(|p| agent(p)))
+        .or_else(|| main.iter().find(|p| last(&p.pane_id)))
+        .or_else(|| main.first())
+        .copied()
+}
+
+/// A burst of keys back as the text it was pasted as.
+fn burst_text(burst: &[KeyEvent]) -> String {
+    burst
+        .iter()
+        .filter_map(|k| match k.code {
+            KeyCode::Char(c) => Some(c),
+            KeyCode::Enter => Some('\r'),
+            KeyCode::Tab => Some('\t'),
+            _ => None,
+        })
+        .collect()
 }
 
 /// How many queued keys it takes for a burst to count as a paste.
@@ -3219,6 +3242,28 @@ mod tests {
     }
 
     #[test]
+    fn a_swarm_sits_above_every_loose_agent() {
+        let a = app_with(vec![
+            squad("api", "@7", "srv", "x", Idle),
+            squad("utils", "@1", "docs", "d", Idle),
+            squad("utils", "@2", "haus", "a", W),
+            squad("utils", "@3", "haus 1", "b", W),
+            squad("utils", "@4", "haus 2", "c", W),
+        ]);
+        // The card first, unindented, though its space's agents come second
+        // in the roster; then the loose agents, one header a space.
+        assert!(matches!(a.tree[0], Node::Swarm { indent: 0, .. }));
+        assert!(matches!(a.tree[4], Node::SwarmFoot { .. }));
+        assert!(matches!(&a.tree[5], Node::Group { label, .. } if label == "api"));
+        assert!(matches!(a.tree[6], Node::Agent { row: 0, indent: 1 }));
+        // Under a space header each agent wears only its tab tag.
+        assert!(matches!(a.tree[7], Node::Tag { row: 0, space: false, last: true, .. }));
+        assert!(matches!(&a.tree[8], Node::Group { label, .. } if label == "utils"));
+        assert!(matches!(a.tree[9], Node::Agent { row: 1, indent: 1 }));
+        assert_eq!(a.picks[0], Pick::Swarm(0));
+    }
+
+    #[test]
     fn two_working_is_a_pair_not_a_swarm() {
         let a = app_with(vec![
             squad("utils", "@1", "haus", "a", W),
@@ -3289,11 +3334,10 @@ mod tests {
             ],
             26,
         );
-        // The head is the top edge: the space on the left, the logo once and
-        // the throttles — one bar a member, on the floor until a screen has
-        // moved — on the right. The card is what the selection rests on
+        // The head is the top edge: the space on the left, the logo once on
+        // the right, and the edge unbroken between them. The card is what the selection rests on
         // first, before its members.
-        assert_eq!(out[0], "╭ ⬢ utils ──────── § ▁▁▁ ╮");
+        assert_eq!(out[0], "╭ ⬢ utils ──────────── § ╮");
         // Members sit between the walls with the arc mark, the task, and
         // room for a trace that has no samples yet. None is selected: the
         // card is.
@@ -3816,6 +3860,29 @@ mod tests {
     }
 
     #[test]
+    fn a_drop_on_the_sidebar_goes_to_the_agent_in_its_tab() {
+        let pane = |id: &str, command: &str, sidebar: bool| Pane {
+            pane_id: id.into(),
+            command: command.into(),
+            sidebar,
+            ..Default::default()
+        };
+        let tab = vec![pane("%1", "", true), pane("%2", "zsh", false), pane("%3", "claude", false), pane("%4", "omp", false)];
+        let id = |last: &str| drop_target(&tab, &|p| p == last).map(|p| p.pane_id.clone());
+        // The agent you were last in, over the other one.
+        assert_eq!(id("%4").as_deref(), Some("%4"));
+        // Came from the shell split: the screenshot is still for an agent.
+        assert_eq!(id("%2").as_deref(), Some("%3"));
+        // Never back into the sidebar itself.
+        let alone = vec![pane("%1", "", true), pane("%2", "zsh", false)];
+        assert_eq!(drop_target(&alone, &|_| false).map(|p| p.pane_id.as_str()), Some("%2"));
+        assert!(drop_target(&alone[..1], &|_| true).is_none());
+        // A path that came in as keys goes on as the same text.
+        let path = "/Users/me/Desktop/Screenshot 2026-09-24 at 12.38.57 AM.png";
+        assert_eq!(burst_text(&keys(path)), path);
+    }
+
+    #[test]
     fn the_wheel_scrolls_the_tree_and_the_keys_take_it_back() {
         // Ten loose agents in a pane too short to show them all.
         let mut a = app(Config { animate: false, ..Config::default() }, cpu::Meter::new());
@@ -3947,8 +4014,8 @@ mod frames {
         show("wide", &mut a, 34, 30);
         show("narrow", &mut a, 18, 30);
         show("tiny", &mut a, 14, 30);
-        // Mixed harnesses, two spaces: a group header, an indented card,
-        // logos on the rows, a loose agent after it.
+        // Mixed harnesses, two spaces: the card on top, logos on the rows,
+        // and the loose agent under it.
         a.agents[1].kind = "codex".into();
         a.agents[3].status = Idle;
         a.agents.push(agent("other", "@9", "api", "Review the PR", "claude", W, "%9"));

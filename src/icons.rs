@@ -185,13 +185,6 @@ pub const READY: &str = "▸";
 /// The mark a swarm's card wears in front of the space's name on its head.
 pub const HIVE_ON: &str = "⬢";
 
-/// The throttles on a card's head: one bar per member, standing at the
-/// height of that member's churn the way the ram gauge stands at the
-/// machine's. Index by level, 0 (no sample yet, or idle) to 4 (a screen
-/// scrolling past) — five bars, so the four levels the trace draws sit one
-/// step above the floor and a member at rest is still there to be counted.
-pub const THROTTLE: [&str; 5] = ["▁", "▂", "▄", "▆", "█"];
-
 /// The front of the pulse that runs a card's wall after a prompt goes out:
 /// an arrow pointing into the member the prompt has just reached.
 pub const FIRED: &str = "▶";

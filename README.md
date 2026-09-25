@@ -17,9 +17,10 @@ agent  = tmux pane         (sidebar, bottom section, with live status)
 
 The sidebar is a `spaces` section over an `agents` section, split by a rule.
 Space rows read `icon workspace` over `tabs branch`, where `tabs` is one square
-per tab open in that space and the square for the tab you are in is filled. The
-section's header is drawn by the top bar, in the column over the sidebar, so the
-list starts on the pane's first row instead of below an empty band. The
+per tab open in that space, in that space's own dot colour, and the square for
+the tab you are in is filled. The section's header is drawn by the top bar, in
+the column over the sidebar, so the list starts on the pane's first row instead
+of below an empty band. The
 `«` up there collapses the sidebar to a strip of dots; the `»` it leaves in the
 same corner brings it back, as does `<` / `>` from the keyboard.
 
@@ -75,12 +76,9 @@ job, and drawn as four agents with two tag lines each that is twelve rows
 saying one thing. It is deliberately not an agent row restyled: it is a card.
 A rounded border in the `swarm` hue runs round the members, and the border
 does the talking. Its top edge wears ` ⬢ utils `, the space's name, bold when
-it is the space under your feet; against the right end sit the harness logo,
-once, when every member runs the same one, and the throttles — one vertical
-bar per member, `▁▂▄▆█`, standing at the height of that member's latest churn
-the way the ram gauge stands at the machine's, in the `graph` hues left to
-right so a swarm of four wears the whole palette. A member at rest sits on
-the floor, dim; one that is done or stuck stands full in its status hue. The
+it is the space under your feet; against the right end sits the harness
+logo, once, when every member runs the same one, and the edge runs unbroken
+between them. The
 members sit between the walls, one line each with no
 tags of their own, and their working mark is not the braille spinner but an
 arc `◜◠◝◞◡◟` chasing round a ring, phased one step per member so the column
@@ -89,13 +87,14 @@ its trace, `⣀⣼⣷⣤`: the last eight polls of what that agent's own screen 
 two to a braille cell — a floor for a screen that held still, a step for a
 spinner ticking over in place, the ceiling for output scrolling past — so a
 member streaming a diff and one sitting on a tool call look different before
-either is read. The bottom edge closes the card with the tab, ` ▫ haus `;
+either is read. The trace wears the `graph` hues, banded by height the way the
+CPU graph stacks its lines: the first colour at the ceiling, the last on the
+floor. The bottom edge closes the card with the tab, ` ▫ haus `;
 across tabs it names the word the tabs share (`haus` for `haus`, `haus 1`,
 `haus 2`), or counts them when they share nothing, and wears the same
 square-per-tab counter a space row does with the tab you are sitting in
 filled. Against the right end of that edge is the swarm's age, `4m`, counted
-from the poll the block formed on. When the space's name would be squeezed to
-nothing to fit the throttles, a `×4` says the same in two cells.
+from the poll the block formed on.
 
 While any member works, a beam runs clockwise round the border: a short
 bright run with the stroke going heavy under its head, `━` on a light `─`,
@@ -116,6 +115,12 @@ A member holds its place through the same three-second gap the bell waits
 out, so a spinner line vanishing for a beat while an agent renders a tool
 result does not knock it out and back in a second later. A space is the
 boundary: two working in one space and two in another are two pairs.
+
+Every card sits at the top of the agents section, above every space's loose
+agents, wherever its members fall in the roster. A swarm is the most going on
+in the section, and it should not be the thing you scroll to find. The card
+names its space on its own top edge, so it needs no header over it, and the
+space headers below it count only the agents left loose.
 
 The card is a thing you hold, not only a frame round things you hold. It
 comes before its members in `j`/`k` order, and a click on its head or foot
@@ -242,14 +247,28 @@ The menu hangs off the tab's own column rather than off the middle of the
 screen, and the tab stays lit under it, so an open menu reads as belonging to
 the tab you clicked. It sticks: the button coming back up leaves it open, and it
 closes on a pick, on `q` or `esc`, or on a click anywhere else. Inside it are
-`rename tab`, then the three things a tab is for — `new agent`, `new agent in a
-tab`, `new tab` — then `dagr`, then `close tab`, each with its own key. Right-
+`rename tab` and `move to space`, then the three things a tab is for — `new agent`, `new agent in a
+tab`, `new tab` — then `new space` on `s`, the same bar as `prefix s`, then
+`dagr`, then `close tab`, each with its own key. Right-
 click opens it on any tab without waiting to be asked twice, since a right-click
 is already "act on this", and `prefix w` opens it under the focused tab without
 the mouse. Clicks on the `+` and `−` buttons, on the bare bar past the last tab
 and on the summary row below stay what they were. There is no double-click
 rename any more: a menu that opens on a click never sees the second one, which
 is why `rename tab` is the first item in it.
+
+`move to space` opens the bottom bar on every other space, and enter carries the
+tab there — agents, sidebar and scrollback with it, since a tab is a tmux window
+and tmux moves the whole thing. You go with it, switching over before it leaves,
+so moving a space's last tab closes that space without taking your client down
+with it. `flokr tab move <space>` does the same from a shell.
+
+Closing a space's last tab ends that space and puts you in the space you were
+in last, rather than dropping you out of flokr: tmux's default is to detach a
+client whose session ends, and the generated conf turns that off with
+`detach-on-destroy off`. The last tab of your only space has nowhere to go, so
+`close tab`, `−`, `prefix X` and `flokr tab close` open a fresh tab in that space
+before closing it, and flokr stays on screen.
 
 Tab names are yours. `automatic-rename` is off in the generated conf, so a name
 outlives whatever runs in the tab: `flokr tab new <name>`, `flokr tab rename
@@ -310,12 +329,17 @@ labels, the `«`, and the tab bar's tabs and buttons.
 
 `x` on an agent closes it on one press; `x` on a space asks for a second within
 three seconds, as it does for a swarm, because a space is every tab and agent in
-it. And the sidebar throws pastes away: every key there does something, so a
-screenshot path dropped on it by mistake used to read as `n`, `x`, `q` and start
-agents and close sessions as fast as it arrived. A bracketed paste is dropped
-whole; a terminal that does not bracket hands one over as a burst of keys, and
-three or more in one breath is dropped too — only a held `j` or `k` is trusted.
-Either way the message line says how many characters it ignored. Should the
+it. And the sidebar never runs a paste: every key there does something, so a
+screenshot path dropped on it used to read as `n`, `x`, `q` and start agents and
+close sessions as fast as it arrived. It hands the paste on instead. A terminal
+drops a file on the focused pane, not the one under the pointer, and the sidebar
+has focus every time you click a row in it — so a screenshot dragged onto an
+agent's prompt kept landing here. Now it goes to the agent in this tab (the one
+you were last in, if there are two), bracketed as if it had been dropped there,
+out of scrollback first if that pane was scrolled back, and focus follows it.
+A bracketed paste goes on whole; a terminal that does not bracket hands one over
+as a burst of keys, and three or more in one breath counts as a paste too — only
+a held `j` or `k` is trusted as keys. Should the
 sidebar ever die on a panic, `~/.config/flokr/crash.log` says why.
 
 `new` and `menu` at the foot of the spaces section open popups. `new` offers an
@@ -352,6 +376,12 @@ don't, filtered as you type, newest first. Enter goes there, making the space
 first when there isn't one yet. The projects come from looking one level up from
 the directories flokr already knows, so the spaces you keep open are what teach
 it where the rest of them live and there is no list of roots to maintain.
+
+The picker closes spaces too. `ctrl+x` (or `delete`) on an open space asks for
+a second press within three seconds, as `x` does in the sidebar, then closes it
+and drops the row while the list stays open, so tidying up several is one bar.
+Closing the space you are in moves you onto another first, so the client stays
+attached. A project row has no space behind it, so there is nothing there to close.
 
 Whatever you type is a row of its own, above the rest. A path is the directory
 it names — one field, so a path with a space in it survives, and a directory
