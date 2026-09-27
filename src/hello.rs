@@ -1,7 +1,7 @@
 //! The greeting: what a fresh space's main pane shows before it has a shell.
 //!
 //! It is hamr's startup header, worn by flokr. The lockup is the mark beside
-//! the wordmark: one lowercase f cut two cells wide, the hook and the bar of
+//! the wordmark: one lowercase f cut in quarter-cell blocks, the hook and the bar of
 //! a foundry's f with the shaft run on past the baseline and ground to a
 //! point, so it reads as a blade and a signature and not as a font; and
 //! `flokr` set in Snell Roundhand Black and resolved onto braille cells, two
@@ -38,19 +38,18 @@ use std::time::{Duration, Instant, SystemTime};
 
 // ── the lockup ───────────────────────────────────────────────────────
 
-/// The letter, stroke two cells wide. Hook curling right at the top, the bar
-/// through it, and the shaft carried a little below the line and ground to
+/// The letter, cut in quarter-cell blocks so it stands exactly as tall as the
+/// wordmark, stroke a cell and a half wide. Hook curling right at the top, the
+/// bar through it, and the shaft carried a little below the line and ground to
 /// a point at the bottom.
 const MARK: &[&str] = &[
-    "      ▄▄██▄",
-    "     ██▀ ▀▀",
-    "     ██    ",
-    "  ▄███████▄",
-    "     ██    ",
-    "     ██    ",
-    "     ██    ",
-    "     ▜▛    ",
-    "     ▝▘    ",
+    "   ▗▟█▙",
+    "  ▐█▘▝▀",
+    " ▄▟█▄▄▖",
+    "▀▀▜█▀▀▀",
+    "  ▐█   ",
+    "  ▐█   ",
+    "   ▌   ",
 ];
 
 /// The name as a dot-matrix wordmark: Snell Roundhand Black at 380pt,
@@ -777,8 +776,10 @@ mod tests {
         assert_eq!(l.len(), MARK.len());
         // The wordmark's last row ends the lockup's last row.
         assert!(l[MARK.len() - 1].ends_with(WORDMARK[WORDMARK.len() - 1].trim_end()));
-        // Rows above the wordmark are the mark alone.
-        assert_eq!(l[0].trim_end(), MARK[0].trim_end());
+        // The mark stands exactly as tall as the wordmark, so they share a top.
+        assert_eq!(MARK.len(), WORDMARK.len());
+        assert!(l[0].starts_with(MARK[0]));
+        assert!(l[0].ends_with(WORDMARK[0].trim_end()));
     }
 
     #[test]
