@@ -11,7 +11,9 @@ flokr — ultra-minimal agent command center on tmux
 
   flokr [space]                      open (creates spaces from config on first run)
   flokr space                        pick a space: open ones, then projects
-  flokr space new [name] [path]      new space (no name: this directory)
+  flokr space new [name] [path]      new space (no name: this directory; no path: no root yet)
+  flokr space root [path|--clear]    show or set the current space's root, where its tabs open
+  flokr space icon [file|auto|none]  the image the space wears (auto: the root's favicon)
   flokr space ls | rm <name>
   flokr tab new [name] [path]        new project tab in the current space
   flokr tab rename <name>            name the current tab
@@ -128,6 +130,17 @@ fn dispatch(a: Args) -> Result<(), String> {
             let _ = tmux::run(&["display-message", &format!("flokr: {e}")]);
             e
         }),
+        // What the sidebar would draw for a file, or for a directory's own
+        // favicon. No tmux needed: this is for trying an icon out.
+        "_favicon" => {
+            let arg = config::expand_tilde(if sub.is_empty() { "." } else { sub });
+            let dir = std::path::Path::new(&arg).is_dir();
+            let (f, m) = crate::favicon::find(if dir { &arg } else { "" }, if dir { "" } else { &arg })
+                .ok_or_else(|| format!("{arg}: no favicon flokr can read"))?;
+            print!("{}", crate::favicon::ansi(&m));
+            println!("{}", f.display());
+            Ok(())
+        }
         "_sidebar" => { let cfg = ensure_setup()?; crate::sidebar::run(cfg) }
         "_hello" => { let cfg = ensure_setup()?; crate::hello::run(cfg) }
         "_dagr" => {
@@ -169,6 +182,32 @@ fn dispatch(a: Args) -> Result<(), String> {
                     for s in tmux::sessions() {
                         let br = status::git_branch(&s.path).unwrap_or_default();
                         println!("{}\t{}\t{}\t{}", s.label, s.path, br, if s.attached { "attached" } else { "" });
+                    }
+                    Ok(())
+                }
+                "root" | "cd" => {
+                    let s = space_of(a.opts.get("-t").map(String::as_str))?;
+                    match rest.first().map(String::as_str) {
+                        _ if a.flags.contains("--clear") => space_root(&s.name, None)?,
+                        None => println!("{}", if s.path.is_empty() { "(no root)".into() } else { s.path }),
+                        Some("none") => space_root(&s.name, None)?,
+                        Some(_) => space_root(&s.name, Some(&rest.join(" ")))?,
+                    }
+                    Ok(())
+                }
+                "icon" => {
+                    let s = space_of(a.opts.get("-t").map(String::as_str))?;
+                    match rest.first().map(String::as_str) {
+                        None => {
+                            match crate::favicon::find(&s.path, &s.icon) {
+                                Some((f, m)) => {
+                                    print!("{}", crate::favicon::ansi(&m));
+                                    println!("{}", f.display());
+                                }
+                                None => println!("(no icon: the space wears its dot)"),
+                            }
+                        }
+                        Some(_) => space_icon(&s.name, &rest.join(" "))?,
                     }
                     Ok(())
                 }
@@ -345,7 +384,7 @@ fn dispatch(a: Args) -> Result<(), String> {
             ensure_setup()?;
             let p = resolve_main(a.opts.get("-t").map(String::as_str))?;
             let dir = if a.flags.contains("-v") { "-v" } else { "-h" };
-            tmux::run(&["split-window", dir, "-t", &p.pane_id, "-c", &p.path]).map(|_| ())
+            tmux::run(&["split-window", dir, "-t", &p.pane_id, "-c", &within_root(&p)]).map(|_| ())
         }
         "focus" => {
             ensure_setup()?;
@@ -690,8 +729,14 @@ fn space_new_with(cfg: &Config, label: &str, path: Option<&str>, cmd: Option<&st
     if let Some(s) = resolve_space(&label) {
         return Ok(s.name);
     }
-    let path = match path {
-        Some(p) => abs_path(p)?,
+    // No path is a space with no root yet: its shell starts here, and its
+    // tabs open wherever the pane they come from is, until `space root` says.
+    let root = match path.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => Some(abs_path(p)?),
+        None => None,
+    };
+    let path = match &root {
+        Some(p) => p.clone(),
         None => std::env::current_dir().map_err(|e| e.to_string())?.to_string_lossy().into_owned(),
     };
     // Build at the size the window will actually be, so nothing has to resize
@@ -708,9 +753,62 @@ fn space_new_with(cfg: &Config, label: &str, path: Option<&str>, cmd: Option<&st
         "-x", &w.to_string(), "-y", &h.to_string(),
     ].iter().map(|s| s.to_string()).collect();
     build_window(cfg, &first, &path, cmd, &[])?;
-    tmux::run(&["set-option", "-t", &format!("{name}:"), "@flokr_path", &path])?;
+    if let Some(root) = &root {
+        tmux::run(&["set-option", "-t", &format!("{name}:"), "@flokr_path", root])?;
+    }
     tmux::run(&["set-option", "-t", &format!("{name}:"), "@flokr_label", &label])?;
     Ok(name)
+}
+
+/// The space `target` (a pane, default the current one) belongs to.
+fn space_of(target: Option<&str>) -> Result<tmux::Session, String> {
+    let p = resolve_any(target)?;
+    tmux::sessions().into_iter().find(|s| s.name == p.session).ok_or_else(|| format!("no space for {}", p.pane_id))
+}
+
+/// Give a space its root, or take it away. Tabs opened from here on start
+/// there; what is already open stays where it is.
+pub fn space_root(session: &str, path: Option<&str>) -> Result<(), String> {
+    let t = format!("{session}:");
+    match path.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => {
+            let p = abs_path(p)?;
+            if !std::path::Path::new(&p).is_dir() {
+                return Err(format!("{p}: not a directory"));
+            }
+            tmux::run(&["set-option", "-t", &t, "@flokr_path", &p]).map(|_| ())
+        }
+        None => tmux::run(&["set-option", "-u", "-t", &t, "@flokr_path"]).map(|_| ()),
+    }
+}
+
+/// Pick the image a space wears: a file, `none` for the dot, `auto` (or
+/// nothing) to go back to the root's own favicon.
+pub fn space_icon(session: &str, v: &str) -> Result<(), String> {
+    let t = format!("{session}:");
+    match v.trim() {
+        "" | "auto" => tmux::run(&["set-option", "-u", "-t", &t, "@flokr_icon"]).map(|_| ()),
+        "none" => tmux::run(&["set-option", "-t", &t, "@flokr_icon", "none"]).map(|_| ()),
+        f => {
+            let f = abs_path(f)?;
+            if crate::favicon::load(std::path::Path::new(&f)).is_none() {
+                return Err(format!("{f}: not an image flokr can read (svg, png, ico)"));
+            }
+            tmux::run(&["set-option", "-t", &t, "@flokr_icon", &f]).map(|_| ())
+        }
+    }
+}
+
+/// Where something new opened from pane `p` should start: the pane's own
+/// directory while that is inside its space's root, the root once it has
+/// wandered out. A space with no root leaves the pane's directory alone.
+pub fn within_root(p: &Pane) -> String {
+    let root = tmux::sessions().into_iter().find(|s| s.name == p.session).map(|s| s.path).unwrap_or_default();
+    if root.is_empty() || std::path::Path::new(&p.path).starts_with(&root) {
+        p.path.clone()
+    } else {
+        root
+    }
 }
 
 /// Build a window as sidebar plus one main pane, in that order.
@@ -800,7 +898,7 @@ pub fn shell_path() -> String {
         .to_string()
 }
 
-fn shell_quote(s: &str) -> String {
+pub fn shell_quote(s: &str) -> String {
     if s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) {
         s.to_string()
     } else {
@@ -898,7 +996,7 @@ pub fn agent_new(
     let p = resolve_any(target)?;
     let path = match path {
         Some(x) => abs_path(x)?,
-        None => p.path.clone(),
+        None => within_root(&p),
     };
     let taken: Vec<String> = tmux::panes().into_iter().filter(|p| !p.name.is_empty()).map(|p| p.name).collect();
     let name = match name.map(str::trim).filter(|s| !s.is_empty()) {
@@ -1331,7 +1429,7 @@ fn ask(what: &str, extra: &[String]) -> Result<(), String> {
         }
         "space" => {
             let cfg = ensure_setup()?;
-            let hint = "name [path]  ·  a path on its own takes its own name    esc  cancel";
+            let hint = "name [path]  ·  a path on its own takes its own name  ·  no path: set its root later    esc  cancel";
             let Some(v) = ask_line("new space", hint, "")? else { return Ok(()) };
             let (label, path) = split_name_line(&v);
             let name = space_new(&cfg, &label, path.as_deref())?;
@@ -1339,6 +1437,23 @@ fn ask(what: &str, extra: &[String]) -> Result<(), String> {
             // never made, which is what made this look broken.
             tmux::run(&["switch-client", "-t", &format!("{name}:")])?;
             Ok(())
+        }
+        // The space comes in as an argument: the sidebar asks about the space
+        // under its selection, which need not be the one the popup is in.
+        "root" => {
+            let s = match extra.first() {
+                Some(n) => tmux::sessions().into_iter().find(|s| &s.name == n).ok_or_else(|| format!("no space {n}"))?,
+                None => space_of(None)?,
+            };
+            let hint = "where this space's tabs open  ·  empty clears it    esc  cancel";
+            // Prefilled with a trailing slash, so typing on from `~` makes
+            // `~/Downloads/x` and not `~Downloads/x`, which names no directory.
+            let mut now = crate::pick::tilde(&s.path);
+            if !now.is_empty() && !now.ends_with('/') {
+                now.push('/');
+            }
+            let Some(v) = ask_line(&format!("root of {}", s.label), hint, &now)? else { return Ok(()) };
+            space_root(&s.name, Some(&v))
         }
         "agent" | "agent-tab" => {
             let cfg = ensure_setup()?;

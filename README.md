@@ -24,6 +24,21 @@ of below an empty band. The
 `«` up there collapses the sidebar to a strip of dots; the `»` it leaves in the
 same corner brings it back, as does `<` / `>` from the keyboard.
 
+A space can have a root: the directory its tabs open in. `flokr space new name path`
+gives it one up front; `flokr space new name` makes one without, and `flokr space root
+<path>` (or `p` on a space in the sidebar) sets it later, `--clear` takes it away. New
+agents and splits stay inside it too: a pane that has wandered out of the root opens
+its next split back at the root. A space with a root wears its project's favicon in
+place of its dot, found under the usual names (`favicon.svg`, `public/favicon.ico`,
+`app/icon.png`, …, or a logo named for the project, like `public/rlty-logo-white.png`),
+biggest version first, and drawn in braille: two cells, a 4×4 grid of dots, or three
+for a mark that is plainly wide. Of every pattern the dots can make, it shows the one
+that looks most like the icon once both are blurred. It is drawn in the space's theme
+colour, the one its dot would wear, so every space reads as its own; an icon drawn on a
+tile keeps its tile as the cells' background. `flokr space icon <file|none|auto>` picks
+a different image, and bare
+`flokr space icon` shows the one in use; `favicons = false` keeps the dots.
+
 The agents section is [herdr-icon-agent-ui](https://github.com/qintmb/herdr-icon-agent-ui)'s
 tree: `space` → `tab` → agent. An agent's own line is `logo state task`, and
 under it hang the space and the tab it runs in, `├─▣ space` over `└─▫ tab`.

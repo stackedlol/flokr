@@ -167,7 +167,7 @@ pub fn restore(cfg: &Config, name: &str, quiet: bool) -> Result<(), String> {
     let mut built = 0;
 
     for sp in &snap.spaces {
-        let session = cli::space_new(cfg, &sp.label, Some(&sp.path))?;
+        let session = cli::space_new(cfg, &sp.label, Some(sp.path.as_str()).filter(|p| !p.is_empty()))?;
 
         for tab in &sp.tabs {
             // A pane in this space, to aim tab_new and agent_new at.

@@ -290,7 +290,7 @@ pub const MAX_ROWS: usize = 8;
 const MARKERS: [&str; 6] = [".git", "Cargo.toml", "package.json", "go.mod", "pyproject.toml", "Makefile"];
 
 /// `$HOME` back to a `~`: a column of `/Users/someone/` says nothing.
-fn tilde(p: &str) -> String {
+pub fn tilde(p: &str) -> String {
     let home = config::home().to_string_lossy().into_owned();
     match p.strip_prefix(&home) {
         Some(rest) => format!("~{rest}"),

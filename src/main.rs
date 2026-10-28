@@ -2,6 +2,7 @@ mod cli;
 mod config;
 mod cpu;
 mod dagr;
+mod favicon;
 mod graph;
 mod hello;
 mod icons;

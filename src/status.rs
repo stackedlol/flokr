@@ -182,6 +182,11 @@ pub fn hash(s: &str) -> u64 {
 
 /// Read the current git branch without spawning git.
 pub fn git_branch(path: &str) -> Option<String> {
+    // A space with no root has no repo, and an empty path joined to `.git`
+    // would read whatever repo the caller happens to be standing in.
+    if path.is_empty() {
+        return None;
+    }
     let dot = std::path::Path::new(path).join(".git");
     let git_dir = if dot.is_dir() {
         dot

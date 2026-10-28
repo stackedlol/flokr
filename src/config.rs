@@ -37,6 +37,9 @@ pub struct Config {
     /// The memory gauge over the CPU graph: one thin bar of how much of the
     /// machine's RAM is spoken for. Off leaves the row to the tree.
     pub mem: bool,
+    /// Each space wears its project's favicon, dithered into braille, in
+    /// place of its dot. Off keeps the dots.
+    pub favicons: bool,
     pub agents: BTreeMap<String, Agent>,
     pub spaces: Vec<Space>,
     pub theme: Theme,
@@ -254,6 +257,7 @@ default_agent = "claude"
 cpu = true              # the CPU graph under the agents tree
 cpu_height = 4          # rows of braille it gets
 mem = true              # the RAM gauge over it
+favicons = true         # a space wears its project's favicon (flokr space icon)
 
 notify = true           # desktop banner
 sound = true            # ring as well — independent of notify, not a sub-switch
@@ -329,6 +333,7 @@ impl Default for Config {
             cpu: true,
             cpu_height: 4,
             mem: true,
+            favicons: true,
             agents: BTreeMap::new(),
             spaces: vec![],
             theme: Theme::default(),

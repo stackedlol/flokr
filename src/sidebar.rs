@@ -31,6 +31,7 @@ use crate::cli;
 use crate::config::{self, Config};
 use crate::cpu;
 use crate::graph;
+use crate::favicon;
 use crate::icons::{self, Mode};
 use crate::mem;
 use crate::notify::{Alert, Notifier};
@@ -56,6 +57,8 @@ struct SpaceRow {
     /// Which of those tabs this sidebar is drawing in, when the space is the
     /// one under your feet. `None` for every other space.
     here: Option<usize>,
+    /// The project's favicon, dithered, when it has one to wear.
+    icon: Option<favicon::Mark>,
 }
 
 struct AgentRow {
@@ -163,6 +166,7 @@ enum Act {
     Tab,
     Space,
     Rename,
+    Root,
     Dagr,
     Settings,
     Keys,
@@ -178,8 +182,9 @@ const NEW_ITEMS: [(&str, Act); 4] = [
 ];
 
 
-const MENU_ITEMS: [(&str, Act); 6] = [
+const MENU_ITEMS: [(&str, Act); 7] = [
     ("rename tab", Act::Rename),
+    ("space root", Act::Root),
     ("dagr", Act::Dagr),
     ("settings", Act::Settings),
     ("keybinds", Act::Keys),
@@ -367,8 +372,9 @@ const WHEEL_ROWS: i32 = 1;
 /// The spaces section opens with neither. Its header — the name and the « that
 /// closes the sidebar — is drawn by the top bar, in the column tmux leaves over
 /// this pane, so the row the bar takes off the top of the screen carries the
-/// header instead of sitting empty above one. The list starts on row zero.
-const SPACE_TOP: u16 = 0;
+/// header instead of sitting empty above one. A blank row under it, so the
+/// first space's mark does not crowd the header.
+const SPACE_TOP: u16 = 1;
 /// The most squares a tab counter ever draws. Past a dozen the array has
 /// stopped being countable at a glance, and the number it rolls into says the
 /// same thing in less room.
@@ -635,6 +641,10 @@ struct App {
     scanned: HashSet<(String, String)>,
     /// The agents tree, flattened to one node per drawn line.
     tree: Vec<Node>,
+    /// Each favicon rendered once, keyed by the space's root and its chosen
+    /// icon: the roster comes round every second and a decode does not need
+    /// to. `r` forgets them, for an icon changed on disk.
+    favicons: HashMap<(String, String), Option<favicon::Mark>>,
     /// What `sel` indexes: the spaces, then the tree's cards and agents in
     /// drawn order, so `j` from a card's head lands on its first member.
     picks: Vec<Pick>,
@@ -827,6 +837,8 @@ impl App {
         self.scanned.retain(|(k, _)| panes.iter().any(|p| &p.pane_id == k));
 
         let mine = self.my_window.clone();
+        let want = self.cfg.favicons;
+        let cache = &mut self.favicons;
         self.spaces = sessions
             .iter()
             .map(|s| {
@@ -842,6 +854,14 @@ impl App {
                     branch: status::git_branch(&s.path).unwrap_or_default(),
                     here: tabs.iter().position(|w| *w == mine),
                     tabs: tabs.len(),
+                    icon: want
+                        .then(|| {
+                            cache
+                                .entry((s.path.clone(), s.icon.clone()))
+                                .or_insert_with(|| favicon::find(&s.path, &s.icon).map(|(_, m)| m))
+                                .clone()
+                        })
+                        .flatten(),
                 }
             })
             .collect();
@@ -1382,6 +1402,15 @@ impl App {
         self.ask("rename");
     }
 
+    /// Set the root of the space under the selection, or of this sidebar's
+    /// own space when the selection is on an agent. The bar opens holding the
+    /// root it has, so a nudge is an edit and not a retype. A new root can mean
+    /// a new favicon; the cache is keyed by root, so the next refresh finds it.
+    fn ask_root(&mut self) {
+        let space = self.sel_space().map(|s| s.name.clone()).unwrap_or_else(|| self.my_session.clone());
+        self.ask(&format!("root {}", cli::shell_quote(&space)));
+    }
+
     fn ask_agent(&mut self, tab: bool) {
         self.ask(if tab { "agent-tab" } else { "agent" });
     }
@@ -1418,6 +1447,7 @@ impl App {
             Act::Tab => self.new_tab(),
             Act::Space => self.pick_space(),
             Act::Rename => self.ask_tab_name(),
+            Act::Root => self.ask_root(),
             Act::Dagr => match cli::dagr_open(&self.my_window) {
                 Ok(_) => self.say("dagr"),
                 Err(e) => self.say(format!("error: {e}")),
@@ -1498,7 +1528,8 @@ impl App {
                 Err(e) => self.say(format!("error: {e}")),
             },
             KeyCode::Char('x') => self.kill_selected(),
-            KeyCode::Char('r') => self.refresh(),
+            KeyCode::Char('r') => { self.favicons.clear(); self.refresh(); }
+            KeyCode::Char('p') => self.ask_root(),
             KeyCode::Char('?') => self.open(Overlay::Keys),
             KeyCode::Char('m') => self.open(Overlay::Menu),
             KeyCode::Char('+') => self.open(Overlay::New),
@@ -1715,27 +1746,51 @@ impl App {
         // Never past the end: a list that shrank under a scrolled view
         // comes back rather than showing blank rows.
         self.space_scroll = self.space_scroll.min(self.spaces.len().saturating_sub(rows));
-        // No header line: the bar above the pane carries it, so the first
-        // space sits on the first row of the sidebar rather than a row down
-        // from a band of empty bar.
+        // No header line: the bar above the pane carries it. One blank row
+        // under it, so the first space's mark has room off the header.
+        // A space's favicon stands where its dot would, on the name line.
+        // It is wider than the dot, so once any space wears one every name
+        // moves over to clear the widest and the names still line up in one
+        // column; a narrower icon, or a dot, sits against the name.
+        let slot = self.spaces.iter().filter_map(|s| s.icon.as_ref().map(|m| m.cells.len())).max().unwrap_or(1);
         let mut out: Vec<Line> = vec![];
         for (i, s) in self.spaces.iter().enumerate().skip(self.space_scroll).take(rows) {
             let on = i == self.sel;
             let name = Style::default().fg(if on { p.accent } else { p.text }).add_modifier(bold);
-            out.push(Line::from(vec![
+            let rgb = |(r, g, b): (u8, u8, u8)| Color::Rgb(r, g, b);
+            let mut head = vec![
                 // Selected, waiting, or neither: one column, and "you are
                 // here" always wins over "come here".
                 Span::styled(
                     if on { "▌" } else if s.waiting { icons::READY } else { " " },
                     Style::default().fg(if on { p.accent } else { pulse(p.of(s.agg), p.dim, ms) }),
                 ),
+            ];
+            match &s.icon {
+                // On its tile, when it has one: the cells' background is the
+                // tile, so the mark reads as the favicon does and not as a
+                // glyph cut out of it.
+                // In the space's own theme colour, the one its dot would
+                // wear, so every space reads as a different one at a glance
+                // whatever colour its icon happens to be drawn in.
+                Some(m) => {
+                    head.push(Span::raw(" ".repeat(slot - m.cells.len())));
+                    head.extend(m.cells.iter().map(|(ch, _)| {
+                        let st = Style::default().fg(p.space_dot(i));
+                        Span::styled(ch.to_string(), m.ground.map_or(st, |g| st.bg(rgb(g))))
+                    }));
+                }
                 // The space's own colour, not its agents' state: the glyph
                 // still says done or quiet, and the cue in the column before
                 // it still pulses in the status hue when the space wants you.
-                Span::styled(Palette::still(s.agg), Style::default().fg(p.space_dot(i))),
-                Span::raw(" "),
-                Span::styled(fit(&s.label, w.saturating_sub(4)), name),
-            ]));
+                None => head.extend([
+                    Span::raw(" ".repeat(slot - 1)),
+                    Span::styled(Palette::still(s.agg), Style::default().fg(p.space_dot(i))),
+                ]),
+            }
+            head.push(Span::raw(" "));
+            head.push(Span::styled(fit(&s.label, w.saturating_sub(3 + slot)), name));
+            out.push(Line::from(head));
             // Under the name: one square per tab open in the space, the tab
             // you are sitting in filled, then the branch. It is the same
             // square the agents tree hangs off a tab tag, so the counter needs
@@ -1744,13 +1799,12 @@ impl App {
             // squares wear the space's dot colour, so the counter reads as
             // that space's and not as a grey row between two names; filled
             // over hollow is what says which tab you are in.
-            let (marks, more) = tab_marks(s.tabs, s.here, TAB_MARKS_MAX.min(w.saturating_sub(4)));
+            let lead = 2 + slot;
+            let (marks, more) = tab_marks(s.tabs, s.here, TAB_MARKS_MAX.min(w.saturating_sub(lead + 1)));
             let hue = p.space_dot(i);
-            let mut sub = vec![
-                Span::styled(if on { "▌" } else { " " }, Style::default().fg(p.accent)),
-                Span::raw("  "),
-            ];
-            let mut used = 3;
+            let mut sub = vec![Span::styled(if on { "▌" } else { " " }, Style::default().fg(p.accent))];
+            sub.push(Span::raw(" ".repeat(slot + 1)));
+            let mut used = lead;
             for filled in &marks {
                 used += 1;
                 sub.push(Span::styled(
@@ -1770,7 +1824,7 @@ impl App {
             }
             out.push(Line::from(sub));
         }
-        paint(f, a.spaces, out);
+        paint(f, body, out);
         self.scrollbar(f, body, self.spaces.len(), self.space_scroll, rows);
 
         paint(f, a.footer, vec![split(" new", "menu ", dim, dim)]);
@@ -2392,13 +2446,13 @@ impl App {
     }
 }
 
-const HELP: [&str; 32] = [
+const HELP: [&str; 33] = [
     " keys", "", " j/k   move", " enter go", " c     claim ready",
     " card  enter prompt · x retire",
     " tab   main pane", " n     new agent",
     " N     agent in new tab", " a/A   agent, named", " t     new tab, named",
     " T/R   name this tab", " s     spaces",
-    " S     space, named", " d     dagr", " +     new menu", " m     menu",
+    " S     space, named", " p     space root", " d     dagr", " +     new menu", " m     menu",
     " x     close", " <     collapse", " q     detach", "",
     " prefix ctrl+b then", " n/N/t/s/S same as above", " R     name this tab",
     " v/-   split shell",
@@ -2809,6 +2863,7 @@ pub fn run(cfg: Config) -> Result<(), String> {
         trace: HashMap::new(),
         scanned: HashSet::new(),
         tree: vec![],
+        favicons: HashMap::new(),
         picks: vec![],
         fired: HashMap::new(),
         arm_kill: None,
@@ -3053,6 +3108,7 @@ mod tests {
             trace: HashMap::new(),
             scanned: HashSet::new(),
             tree: vec![],
+            favicons: HashMap::new(),
             picks: vec![],
             fired: HashMap::new(),
             arm_kill: None,
@@ -3561,7 +3617,7 @@ mod tests {
         a.my_session = "utils".into();
         a.my_window = "@1".into();
         a.spaces = (0..3)
-            .map(|i| SpaceRow { name: format!("s{i}"), waiting: false, label: format!("space {i}"), branch: "main".into(), agg: Some(W), tabs: 3, here: Some(1) })
+            .map(|i| SpaceRow { name: format!("s{i}"), waiting: false, label: format!("space {i}"), branch: "main".into(), agg: Some(W), tabs: 3, here: Some(1), icon: None })
             .collect();
         let mut agents = vec![];
         for i in 0..6 {
@@ -3937,7 +3993,7 @@ mod tests {
     #[test]
     fn closing_a_space_takes_two_presses() {
         let mut a = app_with(vec![]);
-        a.spaces = vec![SpaceRow { name: "utils".into(), waiting: false, label: "utils".into(), branch: "main".into(), agg: None, tabs: 1, here: Some(0) }];
+        a.spaces = vec![SpaceRow { name: "utils".into(), waiting: false, label: "utils".into(), branch: "main".into(), agg: None, tabs: 1, here: Some(0), icon: None }];
         a.relayout();
         a.sel = 0;
         assert!(a.sel_space().is_some());
@@ -3949,6 +4005,29 @@ mod tests {
         a.arm_kill = Some(("space utils".into(), Instant::now() - Duration::from_secs(ARM_SECS + 1)));
         a.kill_selected();
         assert!(matches!(&a.arm_kill, Some((_, at)) if at.elapsed() < Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn a_favicon_takes_the_slot_and_names_stay_in_one_column() {
+        let mut a = app_with(vec![]);
+        let mark = favicon::Mark { cells: vec![('\u{28ff}', (200, 120, 255)); favicon::COLS], ground: None };
+        a.spaces = vec![
+            SpaceRow { name: "haj".into(), waiting: false, label: "haj".into(), branch: "main".into(), agg: None, tabs: 2, here: Some(0), icon: Some(mark) },
+            SpaceRow { name: "ouro".into(), waiting: false, label: "ouro".into(), branch: String::new(), agg: None, tabs: 1, here: None, icon: None },
+        ];
+        a.relayout();
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(26, 30)).expect("a terminal");
+        term.draw(|f| a.draw(f)).expect("a frame");
+        let buf = term.backend().buffer().clone();
+        let row = |y: u16| (0..26).map(|x| buf[(x, y)].symbol()).collect::<String>();
+        // A blank row under the header, so the first mark does not crowd it.
+        assert_eq!(row(0).trim(), "", "{:?}", row(0));
+        assert!(row(1).starts_with("▌⣿⣿ haj "), "{:?}", row(1));
+        assert!(row(2).starts_with("▌   ▪▫ main"), "{:?}", row(2));
+        assert!(row(3).starts_with("  · ouro"), "{:?}", row(3));
+        assert!(row(4).starts_with("    ▫"), "{:?}", row(4));
+        // The icon wears the space's theme colour, not its own.
+        assert_eq!(buf[(1, 1)].fg, a.pal.space_dot(0));
     }
 }
 
@@ -3993,7 +4072,7 @@ mod frames {
         let mut a = super::tests::app(Config::default(), cpu::Meter::new());
         a.my_session = "utils".into();
         a.my_window = "@1".into();
-        a.spaces = vec![SpaceRow { name: "utils".into(), waiting: false, label: "utils".into(), branch: "main".into(), agg: Some(W), tabs: 3, here: Some(0) }];
+        a.spaces = vec![SpaceRow { name: "utils".into(), waiting: false, label: "utils".into(), branch: "main".into(), agg: Some(W), tabs: 3, here: Some(0), icon: None }];
         a.agents = vec![
             agent("utils", "@1", "haus", "Agent swarm condenser", "claude", W, "%1"),
             agent("utils", "@2", "haus 1", "Gotop integration", "claude", W, "%2"),

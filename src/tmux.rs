@@ -86,8 +86,13 @@ pub struct Session {
     /// What the user called it; falls back to `name`.
     pub label: String,
     pub attached: bool,
+    /// The space's root directory, where its new tabs open. Empty when the
+    /// space was made without one and none has been set since.
     pub path: String,
     pub windows: u32,
+    /// `@flokr_icon`: the image the space wears in the sidebar. Empty means
+    /// look for a favicon under `path`; `none` means wear the dot.
+    pub icon: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -145,7 +150,8 @@ pub fn pane_num(id: &str) -> u32 {
 
 const SEP: char = '\t';
 
-const SESSION_FMT: [&str; 5] = ["#{session_name}", "#{session_attached}", "#{@flokr_path}", "#{session_windows}", "#{@flokr_label}"];
+const SESSION_FMT: [&str; 6] =
+    ["#{session_name}", "#{session_attached}", "#{@flokr_path}", "#{session_windows}", "#{@flokr_label}", "#{@flokr_icon}"];
 
 pub fn sessions() -> Vec<Session> {
     let fmt = SESSION_FMT.join("\t");
@@ -164,6 +170,7 @@ fn parse_sessions(out: &str) -> Vec<Session> {
                 attached: f[1] != "0",
                 path: f[2].to_string(),
                 windows: f[3].parse().unwrap_or(1),
+                icon: f.get(5).unwrap_or(&"").to_string(),
             })
         })
         .collect()
