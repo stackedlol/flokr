@@ -293,9 +293,29 @@ own menu.
 ## Install
 
 ```sh
-cargo install --path .      # needs tmux ≥ 3.2 on PATH
-flokr                       # opens the TUI, creates ~/.config/flokr/{config.toml,tmux.conf}
+cargo install --path . --locked   # needs Rust ≥ 1.88 and tmux ≥ 3.2 on PATH
+flokr                             # opens the TUI, creates ~/.config/flokr/{config.toml,tmux.conf}
 ```
+
+macOS and Linux (x86_64 and arm64) are both supported. On Debian, Ubuntu or
+Kali, the toolchain comes from rustup rather than apt, whose `rustc` is
+usually older than 1.88:
+
+```sh
+sudo apt update && sudo apt install -y tmux build-essential git curl
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+. "$HOME/.cargo/env"              # or open a new shell; puts ~/.cargo/bin on PATH
+git clone <this repo> flokr && cd flokr
+cargo install --path . --locked
+flokr
+```
+
+The rest is optional and only adds polish: `libnotify-bin` (`notify-send`) for
+desktop banners, `pulseaudio-utils` or `pipewire` for the chime (the terminal
+bell rings without either), `wl-clipboard`, `xclip` or `xsel` for `grab` to
+reach the system clipboard (it always lands in a tmux buffer), and
+`fontconfig` so flokr can tell whether the agent-logo font is installed. Over
+ssh or on a headless box none of them are needed.
 
 Working on flokr itself, `./scripts/reload` is the one command after an edit.
 flokr is three copies of itself at once and `cargo build` refreshes none of

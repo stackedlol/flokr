@@ -616,9 +616,19 @@ fn copy(text: &str) -> Result<(), String> {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let _ = tmux::run(&["set-buffer", "--", text]);
-    let tool = if cfg!(target_os = "macos") { "pbcopy" } else { "xclip" };
-    let args: &[&str] = if cfg!(target_os = "macos") { &[] } else { &["-selection", "clipboard"] };
-    let Ok(mut ch) = Command::new(tool).args(args).stdin(Stdio::piped()).spawn() else {
+    // Linux has no one clipboard: Wayland's `wl-copy` first when a Wayland
+    // session is up (xclip there reaches only XWayland apps), then X11's two.
+    let tools: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
+        &[("pbcopy", &[])]
+    } else {
+        &[("wl-copy", &[]), ("xclip", &["-selection", "clipboard"]), ("xsel", &["--clipboard", "--input"])]
+    };
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let spawned = tools
+        .iter()
+        .filter(|(tool, _)| wayland || *tool != "wl-copy")
+        .find_map(|(tool, args)| Command::new(tool).args(*args).stdin(Stdio::piped()).spawn().ok());
+    let Some(mut ch) = spawned else {
         // No clipboard tool: the tmux buffer above still holds it.
         return Ok(());
     };
