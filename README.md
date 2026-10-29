@@ -232,8 +232,8 @@ agent and a space summary along the second, and that second row was a band of
 empty bar between the tabs and whatever the pane draws on its first line — a
 shell prompt, usually. The summary went with it rather than moving right: it
 named the thing you were already looking at, and the sidebar names it better.
-The column over the sidebar carries the sidebar's own header — `spaces`, and the
-`«` against the edge — because that row is taken off the top of the sidebar
+The column over the sidebar carries the sidebar's own header — flokr's mark, `⢼⠍`
+(the favicon's f, a dot to a pixel), `spaces`, and the `«` against the edge — because that row is taken off the top of the sidebar
 whether it uses it or not, and it carries the pane edge at the sidebar's
 boundary column, so the divider runs unbroken from the very top of the screen.
 Collapsing the sidebar narrows that column with it, and the header becomes the

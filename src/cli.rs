@@ -443,7 +443,7 @@ pub fn ensure_setup() -> Result<Config, String> {
 /// file has to pick up. `ensure_setup` rewrites anything older, because a conf
 /// that predates a feature silently disables it — the tab strip and tab naming
 /// both live in there. Hand edits survive as long as the stamp is current.
-const CONF_VERSION: u32 = 19;
+const CONF_VERSION: u32 = 20;
 
 /// The flokr binary, quoted for a shell command line.
 pub fn exe_quoted() -> String {
@@ -503,17 +503,25 @@ fn side_head(cfg: &Config) -> String {
     format!("#{{?@flokr_shut,{},{}}}", side_shut(&cfg.theme), side_open(cfg))
 }
 
-/// Open: the name, and the « against the pane edge. `sidebar_width` columns.
+/// flokr's own mark: favicon.svg's f, one braille dot to each of its 4×4
+/// pixels, the same cut a space's favicon gets in the sidebar. Each cell wears
+/// the stop of the favicon's gradient it sits under, pink into lilac.
+const GLYPH: [(char, &str); 2] = [('\u{28bc}', "#f2a8c4"), ('\u{280d}', "#c5b6e3")];
+
+/// Open: the mark, the name, and the « against the pane edge.
+/// `sidebar_width` columns.
 fn side_open(cfg: &Config) -> String {
     let t = &cfg.theme;
+    let mark: String = GLYPH.iter().map(|(ch, hue)| format!("#[fg={hue}]{ch}")).collect();
     let name = " spaces";
     // " « " is the click target — three columns, the same reach the mark had
-    // when it was drawn in the pane.
-    let gap = (cfg.sidebar_width as usize).saturating_sub(name.chars().count() + 3);
+    // when it was drawn in the pane. One column ahead of the mark, so it
+    // clears the edge as the name used to.
+    let gap = (cfg.sidebar_width as usize).saturating_sub(1 + GLYPH.len() + name.chars().count() + 3);
     format!(
-        "#[fg={}]#[bg={}]#[bold]{name}#[nobold]{}{}",
-        t.text,
+        "#[bg={}] {mark}#[fg={}]#[bold]{name}#[nobold]{}{}",
         t.panel_bg(),
+        t.text,
         " ".repeat(gap),
         toggle(t, "\u{ab}")
     )
@@ -1562,7 +1570,7 @@ mod tests {
     #[test]
     fn the_header_ends_on_the_mark_that_shuts_it() {
         let open = plain(&side_open(&Config::default()));
-        assert!(open.starts_with(" spaces"), "{open:?}");
+        assert!(open.starts_with(" \u{28bc}\u{280d} spaces"), "{open:?}");
         assert!(open.ends_with(" \u{ab} "), "{open:?}");
     }
 }
