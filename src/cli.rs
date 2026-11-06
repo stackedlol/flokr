@@ -443,7 +443,7 @@ pub fn ensure_setup() -> Result<Config, String> {
 /// file has to pick up. `ensure_setup` rewrites anything older, because a conf
 /// that predates a feature silently disables it — the tab strip and tab naming
 /// both live in there. Hand edits survive as long as the stamp is current.
-const CONF_VERSION: u32 = 20;
+const CONF_VERSION: u32 = 21;
 
 /// The flokr binary, quoted for a shell command line.
 pub fn exe_quoted() -> String {

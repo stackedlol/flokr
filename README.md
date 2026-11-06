@@ -372,6 +372,9 @@ has focus every time you click a row in it — so a screenshot dragged onto an
 agent's prompt kept landing here. Now it goes to the agent in this tab (the one
 you were last in, if there are two), bracketed as if it had been dropped there,
 out of scrollback first if that pane was scrolled back, and focus follows it.
+A drop of several files arrives as that many images. tmux itself discards a
+paste sent to a pane in copy mode, so a scrolled-back pane returns to its prompt
+when the terminal loses focus, ready for a file dragged in from another app.
 A bracketed paste goes on whole; a terminal that does not bracket hands one over
 as a burst of keys, and three or more in one breath counts as a paste too — only
 a held `j` or `k` is trusted as keys. Should the

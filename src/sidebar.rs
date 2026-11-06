@@ -1200,8 +1200,11 @@ impl App {
         if flags.iter().any(|(p, _, m)| *p == to.pane_id && *m) {
             let _ = tmux::run(&["send-keys", "-X", "-t", &to.pane_id, "cancel"]);
         }
-        let sent = tmux::run(&["set-buffer", "-b", "flokr-drop", "--", text])
-            .and_then(|_| tmux::run(&["paste-buffer", "-p", "-d", "-b", "flokr-drop", "-t", &to.pane_id]));
+        // `-r` keeps the newlines: left to itself paste-buffer turns them into
+        // carriage returns, and Claude Code then reads several dropped files as
+        // one long line of text rather than as that many images.
+        let sent = tmux::run(&["set-buffer", "-b", "flokr-drop", "--", &drop_text(text)])
+            .and_then(|_| tmux::run(&["paste-buffer", "-p", "-r", "-d", "-b", "flokr-drop", "-t", &to.pane_id]));
         match sent {
             Ok(_) => {
                 let _ = tmux::run(&["select-pane", "-t", &to.pane_id]);
@@ -3043,6 +3046,12 @@ fn drop_target<'a>(panes: &'a [Pane], last: &dyn Fn(&str) -> bool) -> Option<&'a
         .copied()
 }
 
+/// A paste with its line endings as newlines, whichever way it crossed the pty:
+/// an unbracketed drop of several files comes back from `burst_text` with `\r`.
+fn drop_text(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 /// A burst of keys back as the text it was pasted as.
 fn burst_text(burst: &[KeyEvent]) -> String {
     burst
@@ -3898,6 +3907,13 @@ mod tests {
 
     fn keys(s: &str) -> Vec<KeyEvent> {
         s.chars().map(|c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)).collect()
+    }
+
+    #[test]
+    fn dropped_files_stay_one_per_line() {
+        assert_eq!(drop_text("/a b.png\r/c.png"), "/a b.png\n/c.png");
+        assert_eq!(drop_text("/a.png\r\n/b.png"), "/a.png\n/b.png");
+        assert_eq!(drop_text("/a.png\n/b.png"), "/a.png\n/b.png");
     }
 
     #[test]
