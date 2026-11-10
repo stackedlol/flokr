@@ -38,6 +38,13 @@ colour, the one its dot would wear, so every space reads as its own; an icon dra
 tile keeps its tile as the cells' background. `flokr space icon <file|none|auto>` picks
 a different image, and bare
 `flokr space icon` shows the one in use; `favicons = false` keeps the dots.
+A logo one line of braille cannot hold can be drawn by hand instead: a `.txt` file of
+up to two lines, a character to a cell and no wider than three, its second line
+finishing the mark in the blank under it on the tab row. Four dots is all the height
+one line has, which leaves no gap between a top row of parts and a bottom one; drawn
+across the two, a mark keeps that gap and is still only five dots tall. evolve's
+four discs, two by two with a dot between, are `⠰⠆⠶` over `⠘⠃⠑`, the ring the one
+drawn half lit.
 
 The agents section is [herdr-icon-agent-ui](https://github.com/qintmb/herdr-icon-agent-ui)'s
 tree: `space` → `tab` → agent. An agent's own line is `logo state task`, and

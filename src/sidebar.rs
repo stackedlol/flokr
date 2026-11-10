@@ -1755,12 +1755,16 @@ impl App {
         // It is wider than the dot, so once any space wears one every name
         // moves over to clear the widest and the names still line up in one
         // column; a narrower icon, or a dot, sits against the name.
-        let slot = self.spaces.iter().filter_map(|s| s.icon.as_ref().map(|m| m.cells.len())).max().unwrap_or(1);
+        let slot = self.spaces.iter().filter_map(|s| s.icon.as_ref().map(|m| m.cells.len().max(m.under.len()))).max().unwrap_or(1);
         let mut out: Vec<Line> = vec![];
         for (i, s) in self.spaces.iter().enumerate().skip(self.space_scroll).take(rows) {
             let on = i == self.sel;
             let name = Style::default().fg(if on { p.accent } else { p.text }).add_modifier(bold);
             let rgb = |(r, g, b): (u8, u8, u8)| Color::Rgb(r, g, b);
+            let ink = |m: &favicon::Mark, ch: char| {
+                let st = Style::default().fg(p.space_dot(i));
+                Span::styled(ch.to_string(), m.ground.map_or(st, |g| st.bg(rgb(g))))
+            };
             let mut head = vec![
                 // Selected, waiting, or neither: one column, and "you are
                 // here" always wins over "come here".
@@ -1778,10 +1782,7 @@ impl App {
                 // whatever colour its icon happens to be drawn in.
                 Some(m) => {
                     head.push(Span::raw(" ".repeat(slot - m.cells.len())));
-                    head.extend(m.cells.iter().map(|(ch, _)| {
-                        let st = Style::default().fg(p.space_dot(i));
-                        Span::styled(ch.to_string(), m.ground.map_or(st, |g| st.bg(rgb(g))))
-                    }));
+                    head.extend(m.cells.iter().map(|(ch, _)| ink(m, *ch)));
                 }
                 // The space's own colour, not its agents' state: the glyph
                 // still says done or quiet, and the cue in the column before
@@ -1806,7 +1807,16 @@ impl App {
             let (marks, more) = tab_marks(s.tabs, s.here, TAB_MARKS_MAX.min(w.saturating_sub(lead + 1)));
             let hue = p.space_dot(i);
             let mut sub = vec![Span::styled(if on { "▌" } else { " " }, Style::default().fg(p.accent))];
-            sub.push(Span::raw(" ".repeat(slot + 1)));
+            // A mark drawn two lines tall finishes here, in the slot this row
+            // would otherwise leave blank under it.
+            match s.icon.as_ref().filter(|m| !m.under.is_empty()) {
+                Some(m) => {
+                    sub.push(Span::raw(" ".repeat(slot - m.under.len())));
+                    sub.extend(m.under.iter().map(|(ch, _)| ink(m, *ch)));
+                    sub.push(Span::raw(" "));
+                }
+                None => sub.push(Span::raw(" ".repeat(slot + 1))),
+            }
             let mut used = lead;
             for filled in &marks {
                 used += 1;
@@ -4026,7 +4036,7 @@ mod tests {
     #[test]
     fn a_favicon_takes_the_slot_and_names_stay_in_one_column() {
         let mut a = app_with(vec![]);
-        let mark = favicon::Mark { cells: vec![('\u{28ff}', (200, 120, 255)); favicon::COLS], ground: None };
+        let mark = favicon::Mark { cells: vec![('\u{28ff}', (200, 120, 255)); favicon::COLS], under: vec![], ground: None };
         a.spaces = vec![
             SpaceRow { name: "haj".into(), waiting: false, label: "haj".into(), branch: "main".into(), agg: None, tabs: 2, here: Some(0), icon: Some(mark) },
             SpaceRow { name: "ouro".into(), waiting: false, label: "ouro".into(), branch: String::new(), agg: None, tabs: 1, here: None, icon: None },
@@ -4044,6 +4054,27 @@ mod tests {
         assert!(row(4).starts_with("    ▫"), "{:?}", row(4));
         // The icon wears the space's theme colour, not its own.
         assert_eq!(buf[(1, 1)].fg, a.pal.space_dot(0));
+    }
+
+    #[test]
+    fn a_two_line_mark_finishes_on_the_tab_row() {
+        let mut a = app_with(vec![]);
+        let line = |s: &str| s.chars().map(|c| (c, (235, 235, 235))).collect::<Vec<_>>();
+        let mark = favicon::Mark { cells: line("⠰⠆⠶"), under: line("⠘⠃⠑"), ground: None };
+        a.spaces = vec![
+            SpaceRow { name: "evolve".into(), waiting: false, label: "evolve".into(), branch: "main".into(), agg: None, tabs: 2, here: Some(0), icon: Some(mark) },
+            SpaceRow { name: "ouro".into(), waiting: false, label: "ouro".into(), branch: String::new(), agg: None, tabs: 1, here: None, icon: None },
+        ];
+        a.relayout();
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(26, 30)).expect("a terminal");
+        term.draw(|f| a.draw(f)).expect("a frame");
+        let buf = term.backend().buffer().clone();
+        let row = |y: u16| (0..26).map(|x| buf[(x, y)].symbol()).collect::<String>();
+        assert!(row(1).starts_with("▌⠰⠆⠶ evolve"), "{:?}", row(1));
+        assert!(row(2).starts_with("▌⠘⠃⠑ ▪▫ main"), "{:?}", row(2));
+        // A space without one still lines up under it.
+        assert!(row(3).starts_with("   · ouro"), "{:?}", row(3));
+        assert_eq!(buf[(3, 2)].fg, a.pal.space_dot(0));
     }
 }
 

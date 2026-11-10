@@ -58,6 +58,10 @@ const IMAGE: &[&str] = &["svg", "png", "ico", "webp", "jpg", "jpeg", "gif"];
 #[derive(Clone, Debug)]
 pub struct Mark {
     pub cells: Vec<(char, (u8, u8, u8))>,
+    /// A second line, drawn under the first in the slot the space's tab row
+    /// leaves blank. Only a mark drawn by hand has one; an image comes out as
+    /// a single line of braille.
+    pub under: Vec<(char, (u8, u8, u8))>,
     pub ground: Option<(u8, u8, u8)>,
 }
 
@@ -142,8 +146,36 @@ fn rank(p: &Path, name: Option<&str>) -> f32 {
 
 /// Load and render, or nothing for a file that will not decode.
 pub fn load(path: &Path) -> Option<Mark> {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt")) {
+        return text(&std::fs::read_to_string(path).ok()?);
+    }
     let (w, h, px) = decode(path)?;
     mark(w, h, &px)
+}
+
+/// The colour a hand-drawn mark shows in `flokr space icon`. The sidebar
+/// draws it in the space's theme colour, the same as any other.
+const INK: (u8, u8, u8) = (235, 235, 235);
+
+/// A mark drawn by hand: a text file of up to two lines, one character to a
+/// cell, for a logo one line of braille cannot hold. Four dots is all the
+/// height one line has, which leaves no gap between a top row of parts and a
+/// bottom one. Drawn across the two, a mark can keep that gap and still come
+/// out barely taller than the rest: five dots, not four. The first line
+/// stands where the dot would, the second under it on the tab row. Neither
+/// runs wider than a wide favicon, so the names keep their column, and the
+/// shorter is padded to the longer so the two stay stacked.
+fn text(t: &str) -> Option<Mark> {
+    let row = |l: &str| l.chars().take(WIDE).map(|c| (c, INK)).collect::<Vec<_>>();
+    let mut lines = t.lines().map(str::trim_end).filter(|l| !l.is_empty());
+    let mut cells = row(lines.next()?);
+    let mut under = lines.next().map(row).unwrap_or_default();
+    if !under.is_empty() {
+        let w = cells.len().max(under.len());
+        cells.resize(w, (' ', INK));
+        under.resize(w, (' ', INK));
+    }
+    Some(Mark { cells, under, ground: None })
 }
 
 /// The mark for a decoded image, sampled `SUB` a side per dot: the search
@@ -685,20 +717,22 @@ fn render(fine: &[Px], ink: &[f32], on: &[bool], tile: Option<[f32; 3]>, gw: usi
             (char::from_u32(0x2800 + bits).unwrap_or(' '), to8(rgb))
         })
         .collect();
-    Mark { cells, ground: tile.map(to8) }
+    Mark { cells, under: vec![], ground: tile.map(to8) }
 }
 
 /// The mark as truecolor escapes, for `flokr space icon` to show what the
 /// sidebar will draw.
 pub fn ansi(m: &Mark) -> String {
     let mut out = String::new();
-    if let Some((r, g, b)) = m.ground {
-        out.push_str(&format!("\x1b[48;2;{r};{g};{b}m"));
+    for line in [&m.cells, &m.under].into_iter().filter(|l| !l.is_empty()) {
+        if let Some((r, g, b)) = m.ground {
+            out.push_str(&format!("\x1b[48;2;{r};{g};{b}m"));
+        }
+        for (ch, (r, g, b)) in line {
+            out.push_str(&format!("\x1b[38;2;{r};{g};{b}m{ch}"));
+        }
+        out.push_str("\x1b[0m\n");
     }
-    for (ch, (r, g, b)) in &m.cells {
-        out.push_str(&format!("\x1b[38;2;{r};{g};{b}m{ch}"));
-    }
-    out.push_str("\x1b[0m\n");
     out
 }
 
@@ -827,5 +861,20 @@ mod tests {
         let (p, _) = find(root.to_str().unwrap(), "").unwrap();
         assert!(p.ends_with("public/apple-touch-icon.png"), "{p:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_mark_drawn_by_hand_is_two_lines_stacked() {
+        let chars = |l: &[(char, (u8, u8, u8))]| l.iter().map(|(c, _)| *c).collect::<String>();
+        // evolve's logo: three discs and a ring, two by two, in braille.
+        let m = text("⠰⠆⠶\n⠘⠃⠑\n").unwrap();
+        assert_eq!((chars(&m.cells).as_str(), chars(&m.under).as_str()), ("⠰⠆⠶", "⠘⠃⠑"));
+        // The shorter line is padded so the two stay one column, and neither
+        // runs past a wide favicon's three cells.
+        let m = text("⣿\n⠿⠿⠿⠿⠿\n").unwrap();
+        assert_eq!((chars(&m.cells).as_str(), chars(&m.under).as_str()), ("⣿  ", "⠿⠿⠿"));
+        // One line is a mark like any other, and nothing is no mark at all.
+        assert!(text("◆").unwrap().under.is_empty());
+        assert!(text("\n  \n").is_none());
     }
 }
