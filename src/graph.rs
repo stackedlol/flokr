@@ -20,7 +20,7 @@ use ratatui::prelude::*;
 /// The block's layout is historical rather than sequential — the fourth row is
 /// the two high bits, because braille was six dots before it was eight — so the
 /// order is written out rather than computed.
-const DOTS: [u8; 8] = [0x01, 0x08, 0x02, 0x10, 0x04, 0x20, 0x40, 0x80];
+pub(crate) const DOTS: [u8; 8] = [0x01, 0x08, 0x02, 0x10, 0x04, 0x20, 0x40, 0x80];
 const BRAILLE: u32 = 0x2800;
 /// Dot columns and rows in one terminal cell.
 const CW: usize = 2;
