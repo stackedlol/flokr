@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner.png" alt="flokr. Every agent. One glance." width="880">
+  <img src="docs/assets/banner.png" alt="flokr" width="880">
 </p>
 
 <p align="center">

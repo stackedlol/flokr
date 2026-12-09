@@ -107,8 +107,17 @@ def frame(inset, w, h):
     return out
 
 
+def banner(w, h, lock_w):
+    """The README's banner: the mark and the wordmark, centred on the stage,
+    and nothing else."""
+    lock_h = lock_w * 140 / 460
+    return page(w, h, f"""
+<div style="position:absolute;left:{round((w - lock_w) / 2)}px;top:{round((h - lock_h) / 2)}px;width:{lock_w}px">{lockup_svg()}</div>
+""")
+
+
 def card(w, h, scale):
-    """The banner and the social card: one composition at two sizes."""
+    """The social card: the lockup with a statement and the three mappings."""
     s = lambda v: round(v * scale)
     pad, mono = s(44), f"font-size:{max(s(11), 8)}px"
     # The lockup and the statement sit midway between the top labels and the
@@ -159,7 +168,7 @@ def main():
     assets = os.path.join(REPO, "docs", "assets")
     os.makedirs(assets, exist_ok=True)
     demo = os.path.join(REPO, "scripts", "demo")
-    render(card(880, 300, 1.0), 880, 300, os.path.join(assets, "banner.png"), 2)
+    render(banner(880, 260, 480), 880, 260, os.path.join(assets, "banner.png"), 2)
     render(card(640, 320, 640 / 880), 640, 320, os.path.join(assets, "social.png"), 2)
     # The GIFs: 1440x1000 with a 56px margin, matching the tapes.
     for fig, caption, name in [("01", "two spaces · three agents · one needs you", "hero"),
