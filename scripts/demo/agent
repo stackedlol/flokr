@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# A stand-in agent for recording flokr's demo GIFs. It calls no model: it
+# draws what flokr reads status from, a timer line while it works and a
+# confirm prompt when it needs you, on a fixed schedule.
+#
+# Each launch takes the next part in the story, so a tape that starts agents
+# in a fixed order gets the same take every time. FLOKR_DEMO_STORY=swarm makes
+# every launch a swarm member instead.
+demo=${FLOKR_DEMO:-/tmp/flokr-demo}
+
+until mkdir "$demo/.lock" 2>/dev/null; do sleep 0.05; done
+n=$(( $(cat "$demo/.launched" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$demo/.launched"
+rmdir "$demo/.lock"
+
+dim=$'\e[90m' bold=$'\e[1m' green=$'\e[32m' red=$'\e[31m' yellow=$'\e[33m' cyan=$'\e[36m' off=$'\e[0m'
+spin=(✻ ✽ ✶ ✳ ✢ ·)
+start=$(date +%s)
+stty -echo 2>/dev/null
+
+say()  { printf '%s\n' "$*"; }
+tool() { printf '%s●%s %s\n' "$green" "$off" "$*"; }
+
+# Tick the timer line for $1 seconds. With $2 set, also print one of the
+# lines in TOOLS every $2 seconds, so the screen scrolls like real work.
+work() {
+  local until=$(( $(date +%s) + $1 )) i=0 line
+  while [ "$(date +%s)" -lt "$until" ]; do
+    printf '\r\e[K%s%s Working… (%ss · esc to interrupt)%s' "$yellow" "${spin[i % 6]}" "$(( $(date +%s) - start ))" "$off"
+    if read -r -t 1 line; then
+      printf '\r\e[K%s› %s%s\n' "$cyan" "$line" "$off"
+    fi
+    i=$((i + 1))
+    if [ -n "${2:-}" ] && [ $((i % $2)) -eq 0 ]; then
+      printf '\r\e[K'
+      tool "${TOOLS[RANDOM % ${#TOOLS[@]}]}"
+    fi
+  done
+  printf '\r\e[K'
+}
+
+finish() {
+  say "${green}✓${off} $*"
+  say ""
+  printf '%s›%s ' "$bold" "$off"
+  stty echo 2>/dev/null
+  while read -r _; do printf '%s›%s ' "$bold" "$off"; done
+}
+
+task() { say "${bold}› $*${off}"; say ""; }
+
+if [ "${FLOKR_DEMO_STORY:-}" = swarm ]; then
+  tasks=("port the users handlers to axum 0.8" "port the orders handlers to axum 0.8"
+         "port the billing handlers to axum 0.8" "port the auth middleware to axum 0.8")
+  TOOLS=("Read src/routes/mod.rs" "Edit src/routes/users.rs  +18 −11" "Run cargo check"
+         "Search \"State<\" in src/" "Edit src/app.rs  +4 −2" "Read Cargo.toml" "Run cargo test routes")
+  task "${tasks[(n - 1) % 4]}"
+  work 3600 $(( (n % 3) + 1 ))
+  exit
+fi
+
+case $n in
+1)
+  task "fix the flaky parser test"
+  tool "Read src/parser.rs"; work 1
+  tool "Search \"retry\" in tests/"; work 2
+  tool "Edit src/parser.rs  +12 −3"; work 2
+  tool "Run cargo test parser"; say "  ${dim}└ 24 passed${off}"; work 3
+  finish "the test raced the file watcher; it waits for the flush now. ${dim}2 files · 24 tests pass${off}"
+  ;;
+2)
+  task "add rate limiting to /login"
+  tool "Read src/auth/login.rs"; work 1
+  tool "Edit src/auth/login.rs  +31 −2"; work 2
+  say ""
+  say "${bold}Do you want to run ${cyan}cargo test --all${off}${bold}?${off}"
+  say " ${red}❯${off} 1. Yes"
+  say "   2. No"
+  read -r _
+  printf '\e[4A\e[J'   # answered: the dialog goes, as a real one does
+  tool "Run cargo test --all"; work 3
+  say "  ${dim}└ 112 passed${off}"
+  finish "/login allows 5 tries a minute per IP. ${dim}112 tests pass${off}"
+  ;;
+*)
+  task "tighten the landing page copy"
+  TOOLS=("Read app/page.tsx" "Edit app/page.tsx  +6 −9" "Read app/pricing/page.tsx" "Run npm run lint")
+  tool "Read app/page.tsx"
+  work 3600 3
+  ;;
+esac

@@ -5,6 +5,10 @@ edition = "2021"
 rust-version = "1.88"
 description = "ultra-minimal agent command center on top of tmux"
 license = "MIT"
+repository = "https://github.com/stackedlol/flokr"
+readme = "README.md"
+keywords = ["tmux", "tui", "agents", "claude-code", "terminal"]
+categories = ["command-line-utilities"]
 
 [[bin]]
 name = "flokr"
