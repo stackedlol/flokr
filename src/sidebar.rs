@@ -3929,7 +3929,7 @@ mod tests {
     #[test]
     fn a_dropped_path_is_a_paste_and_a_held_key_is_not() {
         // The case that started it: a screenshot dropped on the sidebar.
-        assert!(is_paste(&keys("/Users/andrewhunter/Desktop/Screenshot 2026-09-22 at 8.44.01 PM.png ")));
+        assert!(is_paste(&keys("/Users/me/Desktop/Screenshot 2026-09-22 at 8.44.01 PM.png ")));
         assert!(is_paste(&keys("nxq")));
         // Two keys that landed while a frame drew are typing.
         assert!(!is_paste(&keys("jn")));

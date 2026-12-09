@@ -174,7 +174,7 @@ pub fn spawn(cfg: &Config, n: u32, kind: Option<&str>, name: Option<&str>, tab_e
         return Err("nothing spawned".into());
     }
     if !tab_each {
-        let _ = tmux::run(&["select-layout", "-t", &here.window_id, "tiled"]);
+        even_out(&here.window_id);
     }
     if !quiet {
         for id in &made {
@@ -182,6 +182,23 @@ pub fn spawn(cfg: &Config, n: u32, kind: Option<&str>, name: Option<&str>, tab_e
         }
     }
     Ok(())
+}
+
+/// Even out a squad's panes without touching the sidebar.
+///
+/// A plain `tiled` layout counts the sidebar as one more tile and squeezes it
+/// into a corner of the grid. `main-vertical` keeps the window's first pane,
+/// which is the sidebar, as a full-height column at the width it already has
+/// (open or collapsed), and stacks every other pane evenly beside it. A window
+/// whose first pane is not a sidebar is left as it is.
+fn even_out(window: &str) {
+    let panes = tmux::run(&["list-panes", "-t", window, "-F", "#{pane_width}\t#{@flokr_sidebar}"]).unwrap_or_default();
+    let Some((width, sidebar)) = panes.lines().next().and_then(|l| l.split_once('\t')) else { return };
+    if sidebar != "1" {
+        return;
+    }
+    let _ = tmux::run(&["set-window-option", "-t", window, "main-pane-width", width]);
+    let _ = tmux::run(&["select-layout", "-t", window, "main-vertical"]);
 }
 
 /// Block until no selected agent is working. The barrier a fan-out needs

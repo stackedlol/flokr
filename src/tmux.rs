@@ -48,6 +48,39 @@ fn base() -> Command {
 /// once a second for every pane it watches.
 const MARK: &str = "\u{1}flokr\u{1}";
 
+/// The oldest tmux the generated conf runs on cleanly: `display-popup -B`
+/// (every prompt bar) and `allow-passthrough` arrived in 3.3, the `menu-*`
+/// styles in 3.4. Older than that, flokr opened onto a page of config errors
+/// and prompt bars that never appeared.
+pub const MIN_VERSION: (u32, u32) = (3, 4);
+
+/// `tmux -V` as (major, minor): `tmux 3.6b` is (3, 6), `tmux next-3.5` is
+/// (3, 5). `None` for anything else, such as OpenBSD's `tmux openbsd-7.4`,
+/// which is the system's version and says nothing about tmux's.
+pub fn parse_version(v: &str) -> Option<(u32, u32)> {
+    let word = v.split_whitespace().nth(1)?;
+    let word = word.strip_prefix("next-").unwrap_or(word);
+    let (major, rest) = word.split_once('.')?;
+    let minor: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
+
+/// Refuse a tmux too old to run flokr, or a missing one, in words.
+pub fn check_version() -> Result<(), String> {
+    let (maj, min) = MIN_VERSION;
+    let out = Command::new(bin())
+        .arg("-V")
+        .output()
+        .map_err(|_| format!("tmux {maj}.{min} or newer is needed, and there is no tmux on PATH"))?;
+    let v = String::from_utf8_lossy(&out.stdout);
+    match parse_version(&v) {
+        Some(found) if found < MIN_VERSION => {
+            Err(format!("needs tmux {maj}.{min} or newer; this is {}", v.trim()))
+        }
+        _ => Ok(()),
+    }
+}
+
 pub fn run<S: AsRef<str>>(args: &[S]) -> Result<String, String> {
     let out = base()
         .args(args.iter().map(|a| a.as_ref()))
@@ -358,6 +391,17 @@ fn most_active(out: &str) -> Option<String> {
         .map(|(_, name)| name)
 }
 
+/// Whether this process runs inside flokr's own server: `$TMUX` is
+/// `socket,pid,session`, and the socket is named for flokr.
+pub fn inside() -> bool {
+    std::env::var("TMUX").is_ok_and(|t| is_flokr_socket(&t))
+}
+
+fn is_flokr_socket(tmux_env: &str) -> bool {
+    let socket = tmux_env.split(',').next().unwrap_or("");
+    std::path::Path::new(socket).file_name().is_some_and(|n| n == SOCKET)
+}
+
 /// The pane this process (or its caller) lives in, if any.
 pub fn current_pane_id() -> Option<String> {
     if let Ok(p) = std::env::var("TMUX_PANE") {
@@ -369,6 +413,27 @@ pub fn current_pane_id() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tmux_versions_read_as_major_and_minor() {
+        assert_eq!(parse_version("tmux 3.6b\n"), Some((3, 6)));
+        assert_eq!(parse_version("tmux 3.2a"), Some((3, 2)));
+        assert_eq!(parse_version("tmux 3.4"), Some((3, 4)));
+        assert_eq!(parse_version("tmux next-3.5"), Some((3, 5)));
+        assert_eq!(parse_version("tmux openbsd-7.4"), None);
+        assert_eq!(parse_version("tmux master"), None);
+        assert!(parse_version("tmux 3.3a").unwrap() < MIN_VERSION);
+        assert!(parse_version("tmux 3.10").unwrap() > MIN_VERSION);
+    }
+
+    #[test]
+    fn only_flokrs_own_socket_counts_as_inside() {
+        assert!(is_flokr_socket("/private/tmp/tmux-501/flokr,4242,0"));
+        assert!(is_flokr_socket("/tmp/tmux-1000/flokr,1,3"));
+        assert!(!is_flokr_socket("/private/tmp/tmux-501/default,4242,0"));
+        assert!(!is_flokr_socket("/tmp/tmux-1000/flokr-dev,1,0"));
+        assert!(!is_flokr_socket(""));
+    }
 
     /// Two terminals on one session: the popup goes to the one being used,
     /// whatever order tmux lists them in.

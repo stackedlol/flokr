@@ -41,6 +41,7 @@ flokr — ultra-minimal agent command center on tmux
   flokr focus                        toggle sidebar / main pane
   flokr config [reset]               show paths (reset rewrites tmux.conf)
   flokr ding [done|blocked]          play the alert, and say where it came from
+  flokr --help | --version
 
   agent types come from ~/.config/flokr/config.toml (claude, deepseek, hamr, …)
   creating never prompts; the capital key is the one that asks for a name
@@ -105,11 +106,24 @@ pub fn run(argv: Vec<String>) -> Result<(), String> {
 
 fn dispatch(a: Args) -> Result<(), String> {
     let quiet = a.flags.contains("-q");
+    // Flags never reach the command word, so without this `flokr --help`
+    // fell through to "open" and attached the TUI instead of answering.
+    // `-h` is only help on its own: `flokr split -h` means horizontal.
+    let bare = a.pos.is_empty();
+    if a.flags.contains("--help") || (bare && a.flags.contains("-h")) {
+        print!("{HELP}");
+        return Ok(());
+    }
+    if a.flags.contains("--version") || (bare && a.flags.contains("-V")) {
+        println!("flokr {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let cmd = a.pos.first().map(String::as_str).unwrap_or("open");
     let sub = a.pos.get(1).map(String::as_str).unwrap_or("");
     let rest: Vec<String> = a.pos.iter().skip(2).cloned().collect();
     match cmd {
-        "help" | "-h" | "--help" => { print!("{HELP}"); Ok(()) }
+        "help" => { print!("{HELP}"); Ok(()) }
+        "version" => { println!("flokr {}", env!("CARGO_PKG_VERSION")); Ok(()) }
         "_tidy" => {
             // A shell redraws its prompt on resize without clearing the old one,
             // so a pane built before the client attached carries a stale copy.
@@ -401,7 +415,15 @@ fn dispatch(a: Args) -> Result<(), String> {
             let cfg = ensure_setup()?;
             pick_popup(&cfg, sub, a.opts.get("-t").map(String::as_str))
         }
-        other => Err(format!("unknown command: {other}\n{HELP}")),
+        // `flokr <space>`, as the help has always promised: a word that is no
+        // command but names a space, open or in the config, opens it.
+        other if !other.starts_with('_')
+            && (resolve_space(other).is_some()
+                || ensure_setup().is_ok_and(|c| c.spaces.iter().any(|s| s.name == other))) =>
+        {
+            open(Some(other))
+        }
+        other => Err(format!("unknown command or space: {other}\n{HELP}")),
     }
 }
 
@@ -653,6 +675,7 @@ fn config_cmd(sub: &str) -> Result<(), String> {
 // ── open / spaces / tabs ─────────────────────────────────────────────
 
 fn open(space: Option<&str>) -> Result<(), String> {
+    tmux::check_version()?;
     let cfg = ensure_setup()?;
     let mut sessions = tmux::sessions();
     if sessions.is_empty() {
@@ -682,6 +705,16 @@ fn open(space: Option<&str>) -> Result<(), String> {
         },
         None => sessions.first().map(|s| s.name.clone()).ok_or("no spaces")?,
     };
+    // Typed in a flokr pane, an attach nests flokr inside itself: a screen of
+    // sidebars, each mirroring the one around it. Here is already attached,
+    // so go to the space instead, or say so when none was named.
+    if tmux::inside() {
+        if space.is_none() {
+            println!("already in flokr: ctrl+b s switches spaces, ctrl+b q detaches");
+            return Ok(());
+        }
+        return tmux::run(&["switch-client", "-t", &format!("{target}:")]).map(|_| ());
+    }
     tmux::attach(&target)
 }
 
@@ -1023,15 +1056,23 @@ pub fn agent_new(
         .iter()
         .map(|(k, v)| format!("{k}={}", config::expand_env(v)))
         .collect();
+    if let Some(prog) = missing_program(&agent.cmd, &path, &env) {
+        return Err(format!("{prog} not found: install it, or set default_agent in {}", config::dir().join("config.toml").display()));
+    }
 
     // A fresh space or tab holds one idle shell. Take that pane over rather
     // than splitting beside it, which would leave a dead terminal behind.
+    // Not when that shell is the one running this command, though: taking it
+    // over kills this process mid-way, so `flokr swarm spawn -n 4` typed into
+    // a fresh tab made one unnamed agent instead of four.
+    let caller = tmux::inside().then(|| std::env::var("TMUX_PANE").ok()).flatten();
     let panes = tmux::panes();
     let idle_shell = (!tab)
         .then(|| {
             let mut in_win = panes.iter().filter(|x| x.window_id == p.window_id && !x.sidebar);
             let only = in_win.next().filter(|_| in_win.next().is_none())?;
-            status::kind(only).is_none().then(|| only.pane_id.clone())
+            let ours = caller.as_deref() == Some(only.pane_id.as_str());
+            (status::kind(only).is_none() && !ours).then(|| only.pane_id.clone())
         })
         .flatten();
 
@@ -1069,6 +1110,41 @@ pub fn agent_new(
     tmux::set_pane_opt(&pid, "@flokr_name", &name);
     tmux::set_pane_opt(&pid, "@flokr_agent", &kind);
     return Ok(pid);
+}
+
+/// The program an agent's `cmd` starts, when it is plainly not installed.
+///
+/// A missing harness used to fail out of sight: tmux ran the command, it
+/// exited at once, the pane closed and the window filled back in with a
+/// shell, so `n` without Claude Code installed looked like nothing at all.
+/// Only a plain first word is judged; anything with shell syntax in it is
+/// left to the shell. It is missing only when no PATH the pane could get
+/// finds it: the agent's own, the tmux server's, or flokr's.
+fn missing_program(cmd: &str, dir: &str, env: &[String]) -> Option<String> {
+    const BUILTINS: &[&str] =
+        &["exec", "command", "builtin", "eval", "source", ".", "cd", "export", "time", "test", "[", ":", "true"];
+    let prog = cmd.split_whitespace().next()?;
+    if BUILTINS.contains(&prog) || !prog.chars().all(|c| c.is_ascii_alphanumeric() || "/._+-~".contains(c)) {
+        return None;
+    }
+    let runnable = |p: &std::path::Path| {
+        use std::os::unix::fs::PermissionsExt;
+        p.metadata().map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    };
+    if prog.contains('/') {
+        let p = std::path::Path::new(dir).join(config::expand_tilde(prog));
+        return (!runnable(&p)).then(|| prog.to_string());
+    }
+    let server = tmux::run(&["show-environment", "-g", "PATH"]).unwrap_or_default();
+    let paths = env
+        .iter()
+        .filter_map(|e| e.strip_prefix("PATH=").map(str::to_string))
+        .chain(server.trim().strip_prefix("PATH=").map(str::to_string))
+        .chain(std::env::var("PATH").ok());
+    let found = paths
+        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .any(|d| runnable(&d.join(prog)));
+    (!found).then(|| prog.to_string())
 }
 
 /// Start or stop capturing an agent's output to a file.
@@ -1572,5 +1648,34 @@ mod tests {
         let open = plain(&side_open(&Config::default()));
         assert!(open.starts_with(" \u{28bc}\u{280d} spaces"), "{open:?}");
         assert!(open.ends_with(" \u{ab} "), "{open:?}");
+    }
+
+    #[test]
+    fn a_harness_that_is_not_installed_says_so() {
+        let none: &[String] = &[];
+        assert_eq!(missing_program("flokr-no-such-harness --yolo", "/", none).as_deref(), Some("flokr-no-such-harness"));
+        assert_eq!(missing_program("/nowhere/harness", "/", none).as_deref(), Some("/nowhere/harness"));
+        assert_eq!(missing_program("sh -c 'echo hi'", "/", none), None);
+        assert_eq!(missing_program("/bin/sh", "/", none), None);
+        // An agent's own PATH counts: that is the one its pane starts with.
+        let dir = std::env::temp_dir().join(format!("flokr-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("flokr-private-harness");
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let env = vec![format!("PATH={}", dir.display())];
+        assert_eq!(missing_program("flokr-private-harness", "/", &env), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shell_syntax_is_left_to_the_shell() {
+        let none: &[String] = &[];
+        for cmd in ["FOO=1 claude", "exec claude", "$HOME/bin/claude", "(cd x && claude)", ""] {
+            assert_eq!(missing_program(cmd, "/", none), None, "{cmd:?}");
+        }
     }
 }

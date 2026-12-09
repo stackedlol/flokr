@@ -520,6 +520,7 @@ pub fn run(cfg: Config) -> Result<(), String> {
 
     let mut term = ratatui::init();
     let mut next = Instant::now();
+    let mut open_checked = Instant::now();
     let result = loop {
         if st.week.is_none() {
             if let Ok((week, cards)) = rx.try_recv() {
@@ -527,6 +528,16 @@ pub fn run(cfg: Config) -> Result<(), String> {
                 st.cards = cards;
                 st.loaded_ms = Some(st.elapsed_ms());
             }
+        }
+        // A cold start builds its spaces one after another, so the first
+        // greeting up reads the open spaces before the rest exist and offers
+        // cards for them. Look again once a second and drop those; the cards
+        // draw in after the intro, by when the list is right.
+        if !st.cards.is_empty() && open_checked.elapsed() >= Duration::from_secs(1) {
+            open_checked = Instant::now();
+            let open: Vec<String> = tmux::sessions().into_iter().map(|s| s.path).collect();
+            st.cards.retain(|c| !open.contains(&c.project.path));
+            st.selected = st.selected.min(st.cards.len().saturating_sub(1));
         }
         let t = st.elapsed_ms();
         if let Err(e) = term.draw(|f| draw(f, &mut st, t)) {
